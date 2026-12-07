@@ -7,7 +7,7 @@ This is the configuration for the Fug Studio render box. The box runs a body-tra
   <img src="docs/tv_timing.png" width="48%" alt="TV preview: pipeline timing, latency and frame rates">
 </p>
 
-*The preview on the portrait TV. Top half: both Kinect views with skeleton overlays and IR insets, and the floor area outlined in yellow. Bottom half: per-stage pipeline timing, latency and frame rates.*
+*The preview on the portrait TV. Top: both Kinect views with their IR insets; tracked people get skeletons drawn over them. Bottom: per-stage pipeline timing, latency and frame rates.*
 
 ## Hardware
 
