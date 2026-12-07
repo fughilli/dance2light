@@ -2,6 +2,13 @@
 
 This is the configuration for the Fug Studio render box. The box runs a body-tracking light and music show: two Kinects watch the dance floor, and the box tracks everyone's pose. Pointing, contact and twirls drive Splanc LED fixtures and a generative score.
 
+<p align="center">
+  <img src="docs/tv_cameras.png" width="48%" alt="TV preview: both Kinect views with IR insets">
+  <img src="docs/tv_timing.png" width="48%" alt="TV preview: pipeline timing, latency and frame rates">
+</p>
+
+*The preview on the portrait TV. Top half: both Kinect views with skeleton overlays and IR insets, and the floor area outlined in yellow. Bottom half: per-stage pipeline timing, latency and frame rates.*
+
 ## Hardware
 
 | Part | Role |
