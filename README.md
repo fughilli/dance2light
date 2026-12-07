@@ -1,4 +1,4 @@
-# fugstudio-renderbox
+# dance2light
 
 This is the configuration for the Fug Studio render box. The box runs a body-tracking light and music show: two Kinects watch the dance floor, and the box tracks everyone's pose. Pointing, contact and twirls drive Splanc LED fixtures and a generative score.
 
