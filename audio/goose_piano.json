@@ -1,0 +1,51 @@
+{
+ "min_gap": 0.45,
+ "max_rate": 4.0,
+ "flick_gap": 2.0,
+ "grid": 2,
+ "gain": 0.01889763779527559,
+ "bpm": 96.0,
+ "foot_gap": 0.5,
+ "feet": 1.0,
+ "voices": {
+  "BigLamp": "pluck",
+  "SilviasLamp": "flute",
+  "PixieLamp2": "marimba"
+ },
+ "idle_voice": "felt",
+ "cone_deg": 12.0,
+ "near_m": 0.2,
+ "engage_s": 0.25,
+ "release_s": 0.6,
+ "engaged_floor": 0.3,
+ "counterpoint": 1.0,
+ "cp_div": 4,
+ "cp_fast_div": 2,
+ "max_parts": 2,
+ "max_total": 0,
+ "max_tail": 2.5,
+ "attack": 0.043712738990736404,
+ "release": 0.04678822218334054,
+ "reverb": 2.5984251968503935,
+ "master_mute": 0.0,
+ "mutes": [],
+ "levels": {
+  "idle": 0.5905511811023623,
+  "BigLamp": 1.5,
+  "SilviasLamp": 1.5,
+  "PixieLamp2": 1.0,
+  "bass": 1.0,
+  "feet": 1.0
+ },
+ "lights": {
+  "gain": 1.0551181102362204,
+  "radius": 0.3341732283464567,
+  "lasergain": 1.5118110236220472,
+  "laserwidth": 0.032165354330708655,
+  "ambient": 0.7874015748031497,
+  "hue": 0.5748031496062992,
+  "warmth": 1.0,
+  "smoothing": 18.53543307086614,
+  "blackout": 0.0
+ }
+}

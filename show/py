@@ -1,0 +1,6 @@
+#!/bin/sh
+# The ci-sensing venv python with what its pip wheels need (nix-ld libs, CUDA, TensorRT).
+# Installed on the box as /var/lib/ci-sensing/py.
+V=/var/lib/ci-sensing/venv
+export LD_LIBRARY_PATH=/run/current-system/sw/share/nix-ld/lib:/run/opengl-driver/lib:$V/lib/python3.12/site-packages/tensorrt_libs${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}
+exec $V/bin/python "$@"

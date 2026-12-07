@@ -1,0 +1,8 @@
+result
+*.npz
+*.rec.gz
+.deploy-build.log
+__pycache__/
+*.key
+wifi.yaml
+secrets/
