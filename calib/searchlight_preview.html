@@ -75,6 +75,7 @@
 
   <h2>Tuning</h2>
   <div class="slider"><span>Elevation offset</span><input type="range" id="elOff" min="-15" max="45" step="1" value="0"><span id="elOffV">–</span></div>
+  <label><input type="checkbox" id="flipAz"> Flip yaw (reverse every light's azimuth direction)</label>
   <label><input type="checkbox" id="swapLights"> Swap lights (each light takes the other arm)</label>
   <div class="note">Added to every arm's elevation before it reaches the lights, so you can point lower (less tiring) and the beams still go up. Saved on the box by searchlights.py.</div>
 
@@ -160,6 +161,15 @@ function syncElOff() {
   }
 }
 setInterval(syncElOff, 500);
+// yaw flip: searchlights.py reverses raw_azimuth; the simulated motors decode with the same sign
+const flipAz = () => !!(srv && srv.debug && srv.debug.sl && srv.debug.sl.flip_az);
+const azSpan = c => flipAz() ? -c.az_span : c.az_span;
+$('flipAz').addEventListener('change', () =>
+  fetch('/tune', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ flip_az: $('flipAz').checked }) }).catch(() => {}));
+setInterval(() => {
+  const S = srv && srv.debug && srv.debug.sl;
+  if (S && S.flip_az !== undefined && document.activeElement !== $('flipAz')) $('flipAz').checked = !!S.flip_az;
+}, 500);
 $('swapLights').addEventListener('change', () =>
   fetch('/tune', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ swap: $('swapLights').checked }) }).catch(() => {}));
 setInterval(() => {   // show searchlights.py's saved value (it is the source of truth)
@@ -178,7 +188,7 @@ function cmdOf(L) {
   const c = L.cfg;
   if (L.raw_azimuth === undefined && L.raw_elevation === undefined) return null;
   const ra = L.raw_azimuth ?? c.az_center, re = L.raw_elevation ?? 0.5;
-  return { m: (ra - c.az_center) * c.az_span, e: (re - c.el_zero) * c.el_span };
+  return { m: (ra - c.az_center) * azSpan(c), e: (re - c.el_zero) * c.el_span };
 }
 function axis(p, v, target, vmax, amax, dt) {
   const e = target - p;
@@ -321,7 +331,7 @@ function draw(now) {
     const dAct = dirOf(c.heading + s.m, s.e);
     // coverage arc on the ground: raw 0..1
     cx.globalCompositeOperation = 'source-over';
-    const a0 = c.heading - c.az_center * c.az_span, a1 = c.heading + (1 - c.az_center) * c.az_span;
+    const a0 = c.heading - c.az_center * azSpan(c), a1 = c.heading + (1 - c.az_center) * azSpan(c);
     let prev = null;
     for (let j = 0; j <= 24; j++) {
       const az = a0 + (a1 - a0) * j / 24, q = add(pos, mul(dirOf(az, 0), 5));
@@ -486,7 +496,7 @@ function panel(rows) {
       <span class="k">actual</span><span>${fmt(wrap(r.c.heading + r.s.m), 1)}</span><span>${fmt(r.s.e, 1)}</span>
       <span class="k">speed</span><span>${Math.abs(r.s.vm).toFixed(0)}°/s<div class="bar"><i class="${fa > 0.98 ? 'sat' : ''}" style="width:${clamp(fa, 0, 1) * 100}%"></i></div></span>
       <span>${Math.abs(r.s.ve).toFixed(0)}°/s<div class="bar"><i class="${fe > 0.98 ? 'sat' : ''}" style="width:${clamp(fe, 0, 1) * 100}%"></i></div></span></div>
-      <div class="note">Lag ${r.lag === null ? '–' : r.lag.toFixed(1) + '°'} · heading ${r.c.heading.toFixed(0)}°, ${r.c.az_span.toFixed(0)}° per 0..1${r.c.pos ? '' : ' · position not set (drawn in a row)'}</div></div>`;
+      <div class="note">Lag ${r.lag === null ? '–' : r.lag.toFixed(1) + '°'} · heading ${r.c.heading.toFixed(0)}°, ${azSpan(r.c).toFixed(0)}° per 0..1${flipAz() ? ' (yaw flipped)' : ''}${r.c.pos ? '' : ' · position not set (drawn in a row)'}</div></div>`;
   }).join('');
 }
 requestAnimationFrame(frame);

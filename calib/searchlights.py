@@ -131,9 +131,9 @@ def load_config():
 
 cfg = load_config()
 TUNE_PATH = a.tune or os.path.join(os.path.dirname(os.path.abspath(a.config)), 'searchlights_tune.json')
-tune = dict(el_offset=0.0, swap=False)   # swap: lights take the other arm (split mode)
+tune = dict(el_offset=0.0, swap=False, flip_az=False)   # swap: lights take the other arm (split mode); flip_az: reverse every light's yaw
 try:
-    tune.update({k: (bool(v) if k == 'swap' else float(v)) for k, v in json.load(open(TUNE_PATH)).items() if k in tune})
+    tune.update({k: (bool(v) if k in ('swap', 'flip_az') else float(v)) for k, v in json.load(open(TUNE_PATH)).items() if k in tune})
 except (OSError, ValueError, TypeError, AttributeError):
     pass
 if a.el_offset is not None:
@@ -151,17 +151,22 @@ def set_tune(t):
                 continue
             if v != tune[k]:
                 tune[k] = v; changed = True
-        elif k == 'swap':
+        elif k in ('swap', 'flip_az'):
             v = bool(v)
             if v != tune[k]:
                 tune[k] = v; changed = True
     if changed:
-        print('searchlights: elevation offset %+.1f deg, lights %s' % (tune['el_offset'], 'swapped' if tune['swap'] else 'not swapped'), flush=True)
+        print('searchlights: elevation offset %+.1f deg, lights %s, yaw %s' % (tune['el_offset'], 'swapped' if tune['swap'] else 'not swapped', 'flipped' if tune['flip_az'] else 'normal'), flush=True)
         try:
             tmp = TUNE_PATH + '.tmp'
             json.dump(tune, open(tmp, 'w')); os.replace(tmp, TUNE_PATH)
         except OSError as e:
             print('searchlights: could not save %s: %s' % (TUNE_PATH, e), flush=True)
+
+
+def az_span(L):
+    """The light's az_span, reversed while the flip-yaw toggle is on."""
+    return -L['az_span'] if tune['flip_az'] else L['az_span']
 
 
 def raise_el(d, off):
@@ -188,7 +193,7 @@ def to_raw(L, az, el, park=False):
     lo = max(a.el_min, L['el_min'] if L['el_min'] is not None else -90.0)
     hi = min(90.0 if park else a.el_max, L['el_max'] if L['el_max'] is not None else 90.0)   # park: past the tracking cap
     el = clamp(el, lo, hi)
-    ra = clamp(L['az_center'] + wrap(az - L['heading']) / L['az_span'], 0.0, 1.0)
+    ra = clamp(L['az_center'] + wrap(az - L['heading']) / az_span(L), 0.0, 1.0)
     re = clamp(L['el_zero'] + el / L['el_span'], 0.0, 1.0)
     return round(ra, 4), round(re, 4)
 
@@ -339,7 +344,7 @@ def mean_ray(r0, r1):
 
 def reach_az(L):
     """Azimuths (deg relative to the heading) at raw_azimuth 0 and 1, low first."""
-    a0, a1 = -L['az_center'] * L['az_span'], (1.0 - L['az_center']) * L['az_span']
+    a0, a1 = -L['az_center'] * az_span(L), (1.0 - L['az_center']) * az_span(L)
     return min(a0, a1), max(a0, a1)
 
 
@@ -499,7 +504,7 @@ def run():
             t_dbg = now
             try:
                 osock.sendto(json.dumps(dict(t=now, frame=latest.get('frame') if latest else None, up_cam=[round(x, 3) for x in up_cam],
-                                             owner=owner, mode=a.mode, el_offset=tune['el_offset'], swap=tune['swap'], people=[verdict(p, max(0.0, a.debounce - (now - t_vis[p['id']])) if p['id'] in t_vis else None, owner) for p in people])).encode(), dbg_dst)
+                                             owner=owner, mode=a.mode, el_offset=tune['el_offset'], swap=tune['swap'], flip_az=tune['flip_az'], people=[verdict(p, max(0.0, a.debounce - (now - t_vis[p['id']])) if p['id'] in t_vis else None, owner) for p in people])).encode(), dbg_dst)
             except OSError:
                 pass
         for k, r in g.items():
