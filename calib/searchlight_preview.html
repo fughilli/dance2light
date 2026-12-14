@@ -75,6 +75,7 @@
 
   <h2>Tuning</h2>
   <div class="slider"><span>Elevation offset</span><input type="range" id="elOff" min="-15" max="45" step="1" value="0"><span id="elOffV">–</span></div>
+  <div id="azOffs"></div>
   <label><input type="checkbox" id="flipAz"> Flip yaw (reverse every light's azimuth direction)</label>
   <label><input type="checkbox" id="swapLights"> Swap lights (each light takes the other arm)</label>
   <div class="note">Added to every arm's elevation before it reaches the lights, so you can point lower (less tiring) and the beams still go up. Saved on the box by searchlights.py.</div>
@@ -161,6 +162,30 @@ function syncElOff() {
   }
 }
 setInterval(syncElOff, 500);
+// per-light yaw offset (searchlights.py turns each light's heading by it and saves it)
+const azOffT = {};
+function sendAzOff(n, v) { fetch('/tune', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ az_offset: { [n]: v } }) }).catch(() => {}); }
+function syncAzOffs() {
+  const S = srv && srv.debug && srv.debug.sl, box = $('azOffs');
+  if (!S || !S.az_offset || !srv.lights) return;
+  for (const n of Object.keys(srv.lights).sort()) {
+    let el = document.getElementById('azOff' + n);
+    if (!el) {
+      const row = document.createElement('div'); row.className = 'slider';
+      row.innerHTML = `<span>Light ${n} yaw offset</span><input type="range" id="azOff${n}" min="-180" max="180" step="1" value="0"><span id="azOffV${n}"></span>`;
+      box.appendChild(row); el = document.getElementById('azOff' + n);
+      el.addEventListener('input', () => {
+        $('azOffV' + n).textContent = (+el.value >= 0 ? '+' : '') + el.value + '°';
+        const now = performance.now(); if (now - (azOffT[n] || 0) < 80) return; azOffT[n] = now; sendAzOff(n, +el.value);
+      });
+      el.addEventListener('change', () => sendAzOff(n, +el.value));
+    }
+    if (document.activeElement !== el) {
+      const v = S.az_offset[n] || 0; el.value = v; $('azOffV' + n).textContent = (v >= 0 ? '+' : '') + v.toFixed(0) + '°';
+    }
+  }
+}
+setInterval(syncAzOffs, 500);
 // yaw flip: searchlights.py reverses raw_azimuth; the simulated motors decode with the same sign
 const flipAz = () => !!(srv && srv.debug && srv.debug.sl && srv.debug.sl.flip_az);
 const azSpan = c => flipAz() ? -c.az_span : c.az_span;

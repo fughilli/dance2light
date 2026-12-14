@@ -131,9 +131,10 @@ def load_config():
 
 cfg = load_config()
 TUNE_PATH = a.tune or os.path.join(os.path.dirname(os.path.abspath(a.config)), 'searchlights_tune.json')
-tune = dict(el_offset=0.0, swap=False, flip_az=False)   # swap: lights take the other arm (split mode); flip_az: reverse every light's yaw
+tune = dict(el_offset=0.0, swap=False, flip_az=False, az_offset={})   # swap: lights take the other arm (split mode); flip_az: reverse every light's yaw
 try:
-    tune.update({k: (bool(v) if k in ('swap', 'flip_az') else float(v)) for k, v in json.load(open(TUNE_PATH)).items() if k in tune})
+    tune.update({k: (bool(v) if k in ('swap', 'flip_az') else {str(n): float(o) for n, o in v.items()} if k == 'az_offset' else float(v))
+                 for k, v in json.load(open(TUNE_PATH)).items() if k in tune})
 except (OSError, ValueError, TypeError, AttributeError):
     pass
 if a.el_offset is not None:
@@ -155,13 +156,27 @@ def set_tune(t):
             v = bool(v)
             if v != tune[k]:
                 tune[k] = v; changed = True
+        elif k == 'az_offset' and isinstance(v, dict):   # per light: {"1": deg, ...}, merged
+            for n, o in v.items():
+                try:
+                    o = clamp(float(o), -180.0, 180.0)
+                except (TypeError, ValueError):
+                    continue
+                if tune['az_offset'].get(str(n), 0.0) != o:
+                    tune['az_offset'][str(n)] = o; changed = True
     if changed:
-        print('searchlights: elevation offset %+.1f deg, lights %s, yaw %s' % (tune['el_offset'], 'swapped' if tune['swap'] else 'not swapped', 'flipped' if tune['flip_az'] else 'normal'), flush=True)
+        print('searchlights: elevation offset %+.1f deg, lights %s, yaw %s' % (tune['el_offset'], 'swapped' if tune['swap'] else 'not swapped', 'flipped' if tune['flip_az'] else 'normal')
+              + ''.join(', light %s yaw offset %+.0f' % (n, o) for n, o in sorted(tune['az_offset'].items()) if o), flush=True)
         try:
             tmp = TUNE_PATH + '.tmp'
             json.dump(tune, open(tmp, 'w')); os.replace(tmp, TUNE_PATH)
         except OSError as e:
             print('searchlights: could not save %s: %s' % (TUNE_PATH, e), flush=True)
+
+
+def hd(L):
+    """Azimuth the light's raw 0.5 points at: its heading turned by its live yaw offset (+ = counter-clockwise)."""
+    return L['heading'] - tune['az_offset'].get(L['name'], 0.0)
 
 
 def az_span(L):
@@ -193,7 +208,7 @@ def to_raw(L, az, el, park=False):
     lo = max(a.el_min, L['el_min'] if L['el_min'] is not None else -90.0)
     hi = min(90.0 if park else a.el_max, L['el_max'] if L['el_max'] is not None else 90.0)   # park: past the tracking cap
     el = clamp(el, lo, hi)
-    ra = clamp(L['az_center'] + wrap(az - L['heading']) / az_span(L), 0.0, 1.0)
+    ra = clamp(L['az_center'] + wrap(az - hd(L)) / az_span(L), 0.0, 1.0)
     re = clamp(L['el_zero'] + el / L['el_span'], 0.0, 1.0)
     return round(ra, 4), round(re, 4)
 
@@ -504,7 +519,7 @@ def run():
             t_dbg = now
             try:
                 osock.sendto(json.dumps(dict(t=now, frame=latest.get('frame') if latest else None, up_cam=[round(x, 3) for x in up_cam],
-                                             owner=owner, mode=a.mode, el_offset=tune['el_offset'], swap=tune['swap'], flip_az=tune['flip_az'], people=[verdict(p, max(0.0, a.debounce - (now - t_vis[p['id']])) if p['id'] in t_vis else None, owner) for p in people])).encode(), dbg_dst)
+                                             owner=owner, mode=a.mode, el_offset=tune['el_offset'], swap=tune['swap'], flip_az=tune['flip_az'], az_offset=tune['az_offset'], people=[verdict(p, max(0.0, a.debounce - (now - t_vis[p['id']])) if p['id'] in t_vis else None, owner) for p in people])).encode(), dbg_dst)
             except OSError:
                 pass
         for k, r in g.items():
@@ -529,16 +544,19 @@ def run():
             tel = clamp(clamp(tel, a.el_min, a.el_max), elo, ehi)
             rlo, rhi = reach_az(L)
             if L['az'] is None:
-                L['az'], L['el'] = L['heading'] + clamp(wrap(taz - L['heading']), rlo, rhi), tel
-            cur = clamp(wrap(L['az'] - L['heading']), rlo, rhi)
-            rt = wrap(taz - L['heading'])
-            if not (rlo <= rt <= rhi):                    # out of range: stay at the edge on this side
-                rt = rlo if abs(cur - rlo) <= abs(cur - rhi) else rhi
+                L['az'], L['el'] = hd(L) + clamp(wrap(taz - hd(L)), rlo, rhi), tel
+            cur = clamp(wrap(L['az'] - hd(L)), rlo, rhi)
+            rt = wrap(taz - hd(L))
+            if not (rlo <= rt <= rhi):                    # out of range: hold at an edge
+                if abs(cur - rlo) < 5.0 or abs(cur - rhi) < 5.0:   # already at one: stay there (no flip across)
+                    rt = rlo if abs(cur - rlo) <= abs(cur - rhi) else rhi
+                else:                                        # else go to the edge nearer the target
+                    rt = rlo if abs(wrap(rt - rlo)) <= abs(wrap(rt - rhi)) else rhi
             if tel > 80.0:                         # near the zenith azimuth is noise: hold it
                 rt = cur
             al = 1.0 - math.exp(-dt / a.tau) if a.tau > 0 else 1.0
             step = a.slew * dt
-            L['az'] = wrap(L['heading'] + cur + clamp((rt - cur) * al, -step, step))
+            L['az'] = wrap(hd(L) + cur + clamp((rt - cur) * al, -step, step))
             L['el'] = L['el'] + clamp((tel - L['el']) * al, -step, step)
             aim(L, L['az'], L['el'], now)
             moved = True
@@ -548,7 +566,7 @@ def run():
             print('searchlights: nobody visible for %.1f s: parking %s' % (
                 a.home_after, 'straight up' if home == 'up' else 'at az %.0f el %.0f' % tuple(home)), flush=True)
             for L in lights.values():
-                L['az'], L['el'] = (L['az'] if L['az'] is not None else L['heading'], 90.0) if home == 'up' else home
+                L['az'], L['el'] = (L['az'] if L['az'] is not None else hd(L), 90.0) if home == 'up' else home
                 aim(L, L['az'], L['el'], now, force=True, park=True)
             parked = True
 

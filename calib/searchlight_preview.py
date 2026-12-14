@@ -210,7 +210,10 @@ class H(BaseHTTPRequestHandler):
         if self.path == '/tune':                         # live settings for searchlights.py (it saves them)
             try:
                 t = json.loads(self.rfile.read(int(self.headers.get('Content-Length', 0))))
-                rays_out.sendto(json.dumps(dict(tune={k: (bool(v) if k in ('swap', 'flip_az') else float(v)) for k, v in t.items() if k in ('el_offset', 'swap', 'flip_az')})).encode(), rays_dst)
+                tune = {k: (bool(v) if k in ('swap', 'flip_az') else float(v)) for k, v in t.items() if k in ('el_offset', 'swap', 'flip_az')}
+                if isinstance(t.get('az_offset'), dict):
+                    tune['az_offset'] = {str(n): float(o) for n, o in t['az_offset'].items()}
+                rays_out.sendto(json.dumps(dict(tune=tune)).encode(), rays_dst)
             except (ValueError, OSError, TypeError, AttributeError):
                 pass
             self.send_response(204); self.end_headers()
