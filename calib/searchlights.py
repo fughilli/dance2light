@@ -19,7 +19,8 @@ those to its raw 0..1 values:
     raw_elevation = el_zero + el / el_span
 
   heading    W azimuth the light faces at raw_azimuth = az_center (calibrate: --calibrate)
-  az_span    degrees swept by raw_azimuth 0 -> 1; negative if the motor turns the other way.
+  az_span    degrees swept by raw_azimuth 0 -> 1 (default 360: raw 0..1 is -180..+180 deg); negative if
+             the motor turns the other way.
              Rob's config: [-90, 90] deg over the motor's -1..1, so +-180 (sign to be measured)
   el_zero, el_span: raw_elevation at the horizon, degrees swept by 0 -> 1 (his config: 0, 90)
 
@@ -71,7 +72,7 @@ ap.add_argument('--measure', action='store_true', help='print every pointing arm
 ap.add_argument('--calibrate', action='store_true', help='interactive: move each light, point at its beam, fit heading and spans')
 a = ap.parse_args()
 
-DEFAULT_LIGHT = dict(heading=0.0, az_center=0.5, az_span=180.0, el_zero=0.0, el_span=90.0,
+DEFAULT_LIGHT = dict(heading=0.0, az_center=0.5, az_span=360.0, el_zero=0.0, el_span=90.0,
                      el_min=None, el_max=None, pos=None, arm=None)
 
 
@@ -547,6 +548,9 @@ def run():
                 L['az'], L['el'] = hd(L) + clamp(wrap(taz - hd(L)), rlo, rhi), tel
             cur = clamp(wrap(L['az'] - hd(L)), rlo, rhi)
             rt = wrap(taz - hd(L))
+            if rhi - rlo > 270.0 and abs(rt - cur) > 270.0:   # full-turn light, target just past the seam behind it:
+                rt = rlo + 0.5 if abs(cur - rlo) <= abs(cur - rhi) else rhi - 0.5   # hold just inside this end
+                                                                    # (not on the seam, where +180 wraps to -180)
             if not (rlo <= rt <= rhi):                    # out of range: hold at an edge
                 if abs(cur - rlo) < 5.0 or abs(cur - rhi) < 5.0:   # already at one: stay there (no flip across)
                     rt = rlo if abs(cur - rlo) <= abs(cur - rhi) else rhi

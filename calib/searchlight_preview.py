@@ -35,7 +35,7 @@ ap.add_argument('--config', default='/var/lib/ci-sensing/demo/searchlights.json'
 a = ap.parse_args()
 
 HTML = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'searchlight_preview.html')
-DEFAULT_LIGHT = dict(heading=0.0, az_center=0.5, az_span=180.0, el_zero=0.0, el_span=90.0, pos=None, arm='both')
+DEFAULT_LIGHT = dict(heading=0.0, az_center=0.5, az_span=360.0, el_zero=0.0, el_span=90.0, pos=None, arm='both')
 
 lock = threading.Lock()
 state = dict(lights={}, osc_src=None, osc_t=None, live=None, live_t=None, jpg=None, jpg_t=None, sl=None, sl_t=None, pose={})

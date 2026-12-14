@@ -38,7 +38,7 @@ echo "$lib" > ocl-vendors/rusticl.icd
 echo "== state: /var/lib/ci-sensing/demo"
 mkdir -p /var/lib/ci-sensing/demo
 if [ ! -f /var/lib/ci-sensing/demo/searchlights.json ]; then
-  # uncalibrated defaults (Rob's mapping: +-90 deg yaw over raw 0..1, 0..90 deg elevation);
+  # uncalibrated defaults (raw 0..1 = -180..+180 deg yaw, 0..90 deg elevation);
   # run searchlights.py --calibrate on site to fit heading / spans
   cat > /var/lib/ci-sensing/demo/searchlights.json <<'JSON'
 {"lights": {"1": {"arm": "left"}, "2": {"arm": "right"}}}
