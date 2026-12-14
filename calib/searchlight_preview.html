@@ -75,6 +75,7 @@
 
   <h2>Tuning</h2>
   <div class="slider"><span>Elevation offset</span><input type="range" id="elOff" min="-15" max="45" step="1" value="0"><span id="elOffV">–</span></div>
+  <label><input type="checkbox" id="swapLights"> Swap lights (each light takes the other arm)</label>
   <div class="note">Added to every arm's elevation before it reaches the lights, so you can point lower (less tiring) and the beams still go up. Saved on the box by searchlights.py.</div>
 
   <h2>Virtual person</h2>
@@ -159,6 +160,12 @@ function syncElOff() {
   }
 }
 setInterval(syncElOff, 500);
+$('swapLights').addEventListener('change', () =>
+  fetch('/tune', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ swap: $('swapLights').checked }) }).catch(() => {}));
+setInterval(() => {   // show searchlights.py's saved value (it is the source of truth)
+  const S = srv && srv.debug && srv.debug.sl;
+  if (S && S.swap !== undefined && document.activeElement !== $('swapLights')) $('swapLights').checked = !!S.swap;
+}, 500);
 
 // ---- server state
 let srv = null, lastMsg = 0;

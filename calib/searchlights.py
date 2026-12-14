@@ -131,9 +131,9 @@ def load_config():
 
 cfg = load_config()
 TUNE_PATH = a.tune or os.path.join(os.path.dirname(os.path.abspath(a.config)), 'searchlights_tune.json')
-tune = dict(el_offset=0.0)
+tune = dict(el_offset=0.0, swap=False)   # swap: lights take the other arm (split mode)
 try:
-    tune.update({k: float(v) for k, v in json.load(open(TUNE_PATH)).items() if k in tune})
+    tune.update({k: (bool(v) if k == 'swap' else float(v)) for k, v in json.load(open(TUNE_PATH)).items() if k in tune})
 except (OSError, ValueError, TypeError, AttributeError):
     pass
 if a.el_offset is not None:
@@ -151,8 +151,12 @@ def set_tune(t):
                 continue
             if v != tune[k]:
                 tune[k] = v; changed = True
+        elif k == 'swap':
+            v = bool(v)
+            if v != tune[k]:
+                tune[k] = v; changed = True
     if changed:
-        print('searchlights: elevation offset %+.1f deg' % tune['el_offset'], flush=True)
+        print('searchlights: elevation offset %+.1f deg, lights %s' % (tune['el_offset'], 'swapped' if tune['swap'] else 'not swapped'), flush=True)
         try:
             tmp = TUNE_PATH + '.tmp'
             json.dump(tune, open(tmp, 'w')); os.replace(tmp, TUNE_PATH)
@@ -495,7 +499,7 @@ def run():
             t_dbg = now
             try:
                 osock.sendto(json.dumps(dict(t=now, frame=latest.get('frame') if latest else None, up_cam=[round(x, 3) for x in up_cam],
-                                             owner=owner, mode=a.mode, el_offset=tune['el_offset'], people=[verdict(p, max(0.0, a.debounce - (now - t_vis[p['id']])) if p['id'] in t_vis else None, owner) for p in people])).encode(), dbg_dst)
+                                             owner=owner, mode=a.mode, el_offset=tune['el_offset'], swap=tune['swap'], people=[verdict(p, max(0.0, a.debounce - (now - t_vis[p['id']])) if p['id'] in t_vis else None, owner) for p in people])).encode(), dbg_dst)
             except OSError:
                 pass
         for k, r in g.items():
@@ -506,6 +510,8 @@ def run():
         moved = False
         for L in lights.values():
             grp = L['arm'] if a.mode == 'split' else 'both'
+            if tune['swap']:
+                grp = {'left': 'right', 'right': 'left'}.get(grp, grp)
             if grp not in t_aim or now - t_aim[grp] > a.hold:
                 continue
             o_, d_ = aims[grp]
