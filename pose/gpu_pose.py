@@ -41,8 +41,20 @@ def dedupe(k, s, thr, same_px=0.12):
 
 def _ort():
     import onnxruntime as ort
-    ort.preload_dlls()
+    if hasattr(ort, 'preload_dlls') and 'CUDAExecutionProvider' in ort.get_available_providers():
+        ort.preload_dlls()
     return ort
+
+
+_MM = 'https://download.openmmlab.com/mmpose/v1/projects/rtmposev1/onnx_sdk/'
+# Small whole-body models for CPU boxes (same 133-keypoint COCO-WholeBody layout as RTMW).
+# On a Ryzen 5 3500U, 3 threads: DWPose-s 62 ms per person (RTMW-l-m 249), yolox-nano 79 ms (tiny 219).
+SMALL_MODES = {
+    'dw-s': dict(det=_MM + 'yolox_nano_8xb8-300e_humanart-40f6f0d0.zip', det_input_size=(416, 416),
+                 pose=_MM + 'rtmpose-s_simcc-ucoco_dw-ucoco_270e-256x192-3fd922c8_20230728.zip', pose_input_size=(192, 256)),
+    'dw-t': dict(det=_MM + 'yolox_nano_8xb8-300e_humanart-40f6f0d0.zip', det_input_size=(416, 416),
+                 pose=_MM + 'rtmpose-t_simcc-ucoco_dw-ucoco_270e-256x192-dcf277bf_20230728.zip', pose_input_size=(192, 256)),
+}
 
 
 POSE_BATCH = 8               # = the pose engine's trt_profile_max_shapes batch (crop_u8:8x...)
@@ -94,12 +106,28 @@ def u8_input_model(path, mean, std, out_dir):
 
 class GpuPose:
     def __init__(self, mode='balanced', det_every=3, max_people=2, cache='/var/lib/ci-sensing/trt_cache',
-                 det_thr=0.5, kpt_thr=0.3, backend_trt=True, async_det=True, det_hz=10.0):
+                 det_thr=0.5, kpt_thr=0.3, backend_trt=True, async_det=True, det_hz=10.0, device='cuda'):
         _ort()
         from rtmlib import Wholebody
-        wb = Wholebody(mode=mode, backend='onnxruntime', device='cuda', to_openpose=False)
+        # device 'cpu': plain onnxruntime on the CPU, no TensorRT (boxes without an NVIDIA GPU)
+        backend_trt = backend_trt and device == 'cuda'
+        extra = SMALL_MODES.get(mode, {})
+        wb = Wholebody(mode='balanced' if extra else mode, backend='onnxruntime', device=device, to_openpose=False, **extra)
         self.det, self.pose = wb.det_model, wb.pose_model
         self.det.score_thr = det_thr                     # (was: kept rtmlib's own default)
+        if device == 'cpu':
+            # rtmlib's sessions each take every core and spin while idle; with the detector thread,
+            # the pose loop and the Kinect bridge all on one CPU that thrashes (~0.6 s per pose run).
+            # Fixed budgets, no spinning: POSE_THREADS for the pose model, DET_THREADS for the detector.
+            ort = _ort()
+            def cpu_session(path, n):
+                so = ort.SessionOptions()
+                so.intra_op_num_threads, so.inter_op_num_threads = n, 1
+                so.add_session_config_entry('session.intra_op.allow_spinning', '0')
+                so.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
+                return ort.InferenceSession(path, so, providers=['CPUExecutionProvider'])
+            self.det.session = cpu_session(self.det.onnx_model, int(os.environ.get('DET_THREADS', 2)))
+            self.pose.session = cpu_session(self.pose.onnx_model, int(os.environ.get('POSE_THREADS', 3)))
         self.u8 = False
         if backend_trt:
             os.makedirs(cache, exist_ok=True)

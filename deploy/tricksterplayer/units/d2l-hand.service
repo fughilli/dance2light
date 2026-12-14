@@ -1,0 +1,12 @@
+[Unit]
+Description=hand_demo: people tracking, shoulder->wrist rays -> searchlights (9107) and preview (9108)
+PartOf=d2l.target
+After=d2l-pose.service
+
+[Service]
+WorkingDirectory=/root/dance2light/calib
+ExecStart=/root/dance2light/venv/bin/python hand_demo.py --point-chord --rays 127.0.0.1:9107,127.0.0.1:9108
+RuntimeDirectory=demo
+RuntimeDirectoryPreserve=yes
+Restart=always
+RestartSec=3

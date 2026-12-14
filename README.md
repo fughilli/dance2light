@@ -41,9 +41,9 @@ Kinect A/B ──kinect-bridge──▶ /run/kinect/{A,B}.shm
                                    │ OSC :9100 / :9102
                                    ▼
 lighthouses ─lh_world─▶ :9103 ─▶ hand_demo ──OSC uniforms :9000──▶ Splanc fixtures
-                                   │ features :9104
-                                   ▼
-                              show_music ──USB──▶ PartyBox
+                                   │ features :9104          │ rays :9107
+                                   ▼                         ▼
+                              show_music ──USB──▶ PartyBox  searchlights ──OSC 224.0.0.1:8888──▶ searchlights
 ```
 
 ### Lights
@@ -59,6 +59,35 @@ lighthouses ─lh_world─▶ :9103 ─▶ hand_demo ──OSC uniforms :9000─
 - **Chords.** Hand and foot contacts between people advance a I–vi–IV–V progression.
 - **Mode.** The mode comes from whichever fixture most arms are pointing at: PixieLamp2 dorian, BigLamp aeolian, FugWidget mixolydian, Cube lydian.
 - **Voices.** Pointing plays piano trills. When a person's two arms point at two different fixtures, a second counterpoint voice is added. The whole scene has at most two voices.
+
+### Searchlights
+
+`calib/searchlights.py` points [Project Flashlight](https://github.com/robgaunt/flashlight)'s motorised searchlights where you point.
+
+- **Gesture.** Visibility is the gesture: once the camera has seen a person's torso (shoulders and hips) and both hands for 1 s (`--debounce`, so passers-by don't trigger it), each light follows one of their arms' shoulder→wrist direction: its `"arm"` (`"left"`/`"right"`) in the config, or if unset the lights alternate left, right (`--mode split`, the default). `--mode both` instead sends every light along the two arms averaged; `--mode any` is like both but one hand will do. There's no elevation or parallel-arms test; aims past a light's range hold it at the limit. A hand that drops out holds its light where it was. When nobody is visible the lights release (0.8 s) and then park straight up (2 s). `hand_demo.py` must run with `--point-chord`.
+- **One driver.** Whoever points first keeps the lights until they stop for 0.8 s.
+- **Idle.** When nobody is pointing, nothing is sent, so the lights hold their position and TouchOSC can take over.
+- **OSC.** It sends `/<light>/raw_azimuth` and `/<light>/raw_elevation` (0..1) to 224.0.0.1:8888. `--osc host:port` sends unicast instead. `--mcast-if <local IP>` picks the network interface.
+- **Input.** `hand_demo.py` publishes every pointing arm on udp/9107 (`--rays`). The rays are in the room frame W when a lighthouse fit exists. Otherwise they are in the Kinect frame, and the bridge learns "up" from people's torsos.
+- **Aim.** By default the beams run parallel to your arm. With `--dome H` and each light's position (`"pos"`, metres in W), the beams converge where your ray crosses height H.
+- **Limits.** The light controller's TouchOSC limits (`elevation_limit`, `azimuth_*_limit`) are the safety limits: it scales raw 0..1 into them, so `searchlights.py` doesn't clamp angles by default (only raw to 0..1). Set those limits before calibrating, since they change the raw mapping. `--el-min`/`--el-max` remain as optional extra clamps. The aim is smoothed (`--tau`) and slew-limited (`--slew`, 90°/s).
+- **Parking.** With nobody pointing for 2 s (`--home-after`), every light goes straight up, keeping its azimuth (`--home up`). `--home-after 0` sends nothing instead, so TouchOSC can take over.
+- **Lights and network.** Two lights, `1` and `2`. Multicast to 224.0.0.1:8888 works on the venue network; the controller is also at 192.168.207.31 for unicast (`--osc 192.168.207.31:8888`). The venue router hands out DHCP; for a fixed address use one above 192.168.207.133.
+
+To set up on site:
+
+1. Run `bench/flashlight_listen.py` on the lights' network to check that the OSC arrives.
+2. Run `searchlights.py --measure` to see the pointing azimuth and elevation live.
+3. Run `searchlights.py --lights 1,2 --calibrate`. It moves each light twice in azimuth and twice in elevation. Each time, point at the beam high in the sky and press Enter. It fits each light's heading and scale and writes them to `/var/lib/ci-sensing/demo/searchlights.json`.
+4. Run `show/searchlights_engage.sh --lights 1,2`. To stop, run `systemctl stop searchlights`.
+
+**Browser preview.** `calib/searchlight_preview.py` serves a page at `http://<box>:8090/`.
+- **Beams:** it draws each light's beam from the same OSC the lights receive, with the motors simulated. Speed and acceleration are sliders; the yaw defaults (48°/s, 100°/s²) fit Neal's "about 8 s for 360°", and pitch is faster (200°/s, 600°/s²; Neal: elevation is much faster).
+- **Live people:** anyone the Kinect sees is drawn, from `hand_demo.py`'s rays on udp/9108.
+- **Virtual person:** you point their arms by dragging. Their rays go to the real `searchlights.py`, which merges them with the Kinect's people.
+- **On the box:** if the page shows no OSC, run `searchlights.py` with `--osc 224.0.0.1:8888,127.0.0.1:8888`, because the firewall may drop multicast looped back to the same machine.
+- **Without the lights:** run `searchlights.py --osc 127.0.0.1:8888` and `searchlight_preview.py --no-multicast`. Nothing then goes out on the network.
+- **Speed limits:** the flashlight repo specifies no motor speeds or accelerations; those are set in each Roboteq controller's own memory.
 
 ### Calibration
 
@@ -76,8 +105,8 @@ lighthouses ─lh_world─▶ :9103 ─▶ hand_demo ──OSC uniforms :9000─
 | `pose/` | GPU pose service |
 | `calib/` | Show logic (`hand_demo.py`), fixture effects (`*.fx`), survey and registration tools, TV preview |
 | `audio/` | Music engines. `show_music.py` is current; the others are earlier versions. |
-| `show/` | Runtime scripts installed in `/var/lib/ci-sensing`: the `py` wrapper, `support_units.sh` (lamp console, lighthouse) and `show_engage.sh` (lights and music) |
-| `bench/` | Pose and OSC benchmarks |
+| `show/` | Runtime scripts installed in `/var/lib/ci-sensing`: the `py` wrapper, `support_units.sh` (lamp console, lighthouse), `show_engage.sh` (lights and music) and `searchlights_engage.sh` |
+| `bench/` | Pose and OSC benchmarks; `flashlight_listen.py` prints the searchlight OSC on the network |
 
 ## Deploying
 
@@ -86,6 +115,18 @@ lighthouses ─lh_world─▶ :9103 ─▶ hand_demo ──OSC uniforms :9000─
 - **Runtime scripts.** Copy them into `/var/lib/ci-sensing`.
 - **After a power loss.** Run `show/support_units.sh`, then `show/show_engage.sh`.
 - **To stop the show.** Run `systemctl stop hand-demo fixture-music`.
+
+### Searchlights on tricksterplayer (field box)
+
+tricksterplayer (Ryzen 5 3500U laptop, no NVIDIA) runs the whole searchlight pipeline on its own and starts it at power-on. The Kinect plugs into the laptop; depth is decoded on the Vega iGPU (OpenCL) and pose runs on the CPU (DWPose-s, ~12 fps).
+
+- **Install or update.** From this repo: `rsync -a --exclude .git ./ root@tricksterplayer:/root/dance2light/`, then on the box `bash /root/dance2light/deploy/tricksterplayer/install.sh`. It builds the bridge and Python env with Nix, installs the `d2l-*` units (Kinect bridge, USB guard, pose, hand_demo, searchlights, preview) under `/etc/systemd/system.control` so the trickster's NixOS config stays untouched, masks the trickster's `sbc-tdplayer` and `td-camfeed`, and adds the `d2l-lights` wired connection. Safe to re-run.
+- **Page.** http://tricksterplayer/ (port 80; on the tailnet, or the box's LAN address): 3D preview, camera and detector view, and the **Elevation offset** slider. The offset is added to every arm's elevation, so people can point lower and the beams still go up; searchlights.py saves it in `/var/lib/ci-sensing/demo/searchlights_tune.json`.
+- **Network.** Ethernet to Neal's Linksys (DHCP; no default route through it). OSC goes out as multicast 224.0.0.1:8888 and unicast to the controller at 192.168.207.31. The Wi-Fi (BigVibes) stays up for the internet and Tailscale, for fixes in the field.
+- **Light config.** `/var/lib/ci-sensing/demo/searchlights.json`. The default is uncalibrated: light 1 follows the left arm, light 2 the right. Calibrate on site with `searchlights.py --calibrate` and set `"arm"` per light to match where they stand.
+- **Control.** `systemctl restart d2l.target`, `systemctl stop d2l.target`; logs with `journalctl -u d2l-searchlights -f` (or `d2l-kinect`, `d2l-pose`, …).
+- **Kinect drops out.** `d2l-kinect-guard` watches for the AMD USB port wedging (kernel `error -71`) and resets that xHCI controller; the bridge reopens the Kinect by itself. If it still doesn't come back, unplug the Kinect's power and USB for 10 s.
+- **Back to the trickster.** `rm -r /etc/systemd/system.control && systemctl daemon-reload && reboot`, and `nmcli connection delete d2l-lights`.
 
 ## Not included
 

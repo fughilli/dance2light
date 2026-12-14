@@ -1,0 +1,6 @@
+[Unit]
+Description=dance2light searchlights (Kinect -> pose -> searchlights; preview on :80)
+Wants=d2l-kinect.service d2l-kinect-guard.service d2l-pose.service d2l-hand.service d2l-searchlights.service d2l-preview.service
+
+[Install]
+WantedBy=multi-user.target

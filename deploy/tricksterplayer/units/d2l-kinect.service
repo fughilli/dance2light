@@ -1,0 +1,13 @@
+[Unit]
+Description=Kinect v2 bridge -> /run/kinect/A.shm (depth decode on the Vega via rusticl OpenCL)
+PartOf=d2l.target
+
+[Service]
+Environment=OCL_ICD_VENDORS=/root/dance2light/ocl-vendors RUSTICL_ENABLE=radeonsi
+WorkingDirectory=/root/dance2light
+ExecStart=/root/dance2light/kb/bin/kinect_bridge --file /run/kinect/A.shm --pipeline cl
+RuntimeDirectory=kinect
+RuntimeDirectoryPreserve=yes
+Nice=-10
+Restart=always
+RestartSec=2

@@ -1,0 +1,10 @@
+[Unit]
+Description=searchlights: rays -> OSC for Neal's lights (multicast, unicast to the controller, loopback for the preview)
+PartOf=d2l.target
+After=network.target
+
+[Service]
+WorkingDirectory=/root/dance2light/calib
+ExecStart=/root/dance2light/venv/bin/python searchlights.py --config /var/lib/ci-sensing/demo/searchlights.json --osc 224.0.0.1:8888,192.168.207.31:8888,127.0.0.1:8888
+Restart=always
+RestartSec=2

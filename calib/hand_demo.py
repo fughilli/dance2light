@@ -21,7 +21,7 @@ import numpy as np
 from scipy.optimize import linear_sum_assignment   # at start-up: a lazy import stalled the first tracking frame ~0.5 s
 
 ap = argparse.ArgumentParser()
-ap.add_argument('--fixture', action='append', required=True)
+ap.add_argument('--fixture', action='append', default=[], help='Splanc fixture to drive (repeat); none: tracking only (e.g. searchlights alone)')
 ap.add_argument('--calib', default='/var/lib/ci-sensing/demo/calib', help='prefix: <calib>A/, <calib>B/')
 ap.add_argument('--cam', default='A')
 ap.add_argument('--world', default='/var/lib/ci-sensing/demo/kinect_%s_world.json', help='camera -> W fits (solve_kinect_world.py), %%s = camera; for the stylus on surveyed fixtures')
@@ -29,6 +29,7 @@ ap.add_argument('--world-rigid', default='/var/lib/ci-sensing/demo/kinect_%s_wor
 ap.add_argument('--tracked', action='append', default=[], help="fixture that tracks itself (P4 + Vive tracker): it follows its own /lh/fixture_pose, sent through the lh_world relay")
 ap.add_argument('--relay', default='127.0.0.1:9200')
 ap.add_argument('--features', default='127.0.0.1:9104', help='per-frame interaction features (JSON over UDP) for the music engine')
+ap.add_argument('--rays', default='127.0.0.1:9107,127.0.0.1:9108', help='per-frame pointing rays (JSON over UDP), comma-separated host:port: the searchlight bridge (searchlights.py, 9107) and its browser preview (searchlight_preview.py, 9108); empty: off')
 ap.add_argument('--live-calib', default='/var/lib/ci-sensing/demo/live', help='camera-A calibration files kept current for the goose piano')
 ap.add_argument('--stylus-tip', default='/var/lib/ci-sensing/calib/stylus-LHR-10F97524.json')
 ap.add_argument('--listen', type=int, default=9100)
@@ -54,6 +55,7 @@ ap.add_argument('--c6', action='append', default=None,
                 help='fixtures on C6 firmware (a slower render: a longer mailbox pacing window)')
 ap.add_argument('--mailbox-entries', type=int, default=8,
                 help='per lamp frame, at most this many of the firmware OSC mailbox\'s 12 4-float entries (see send_to)')
+ap.add_argument('--point-chord', action='store_true', help='an arm counts whenever its shoulder and wrist are seen; its ray is the shoulder->wrist line (searchlights: visibility is the gesture)')
 ap.add_argument('--smooth', type=float, default=18.0, help='palm smoothing rate (1/s)')
 ap.add_argument('--conf', type=float, default=0.35)
 a = ap.parse_args()
@@ -411,6 +413,8 @@ def is_pointing(p, J, k):
     if not (valid(J, S_) and valid(J, W_)):
         return False
     reach = np.linalg.norm(J[W_, :3] - J[S_, :3])
+    if a.point_chord:                                  # visibility only: shoulder and wrist seen (searchlights)
+        return reach > 0.12                            # (just enough for a direction)
     straight = 1.0
     if valid(J, E_):
         u1, u2 = unit(J[E_, :3] - J[S_, :3]), unit(J[W_, :3] - J[E_, :3])
@@ -428,6 +432,8 @@ def point_ray(p, J, k, dt):
     jumping. A source that drops out keeps its last direction while its weight decays."""
     fd = finger_dir(J, k) if USE_FINGER else None
     fore, chord = arm_dirs(J, k)
+    if a.point_chord:                                  # shoulder -> wrist only
+        fd = fore = None
     best = 'finger' if fd is not None else ('fore' if fore is not None else ('chord' if chord is not None else None))
     cur = {'finger': fd[1] if fd is not None else None, 'fore': fore, 'chord': chord}
     env = p.env[k]
@@ -1067,6 +1073,38 @@ def features(now):
     return dict(t=now, fixtures=[f.name for f in fixtures], people=out, lamps=lamps, planes=pl, gaps=gaps,
                 touch=dict(n=touches[0], kind=touch_kind[0], extra=touch_extra[0], age=round(now - pulse['t0'], 3) if pulse['c'] is not None else None),
                 contacts=contacts_msg(now))
+
+
+def rays_msg(now):
+    """Every pointing arm as a ray, for the searchlight bridge (searchlights.py). Origin (m) and
+    unit direction are in the room frame W (+Z up) when camera a.cam has a room fit, else in
+    the camera's own frame (frame='cam'), where each person's torso axis (hips -> shoulders,
+    'up') lets the bridge find the vertical. Only established people (as for the light slots)."""
+    world = a.cam in T_WK_RIGID
+    if world:
+        R, t, s_ = T_WK_RIGID[a.cam]
+    pt = (lambda x: s_ * R @ np.asarray(x, float) + t) if world else (lambda x: np.asarray(x, float))
+    dr = (lambda d: unit(R @ np.asarray(d, float))) if world else (lambda d: unit(np.asarray(d, float)))
+    out_ = []
+    for p in frame_people:
+        if p.J is None or getattr(p, 'hits', 0) < 3 or getattr(p, 'ghost', False):
+            continue
+        arms = []
+        for k in (0, 1):
+            r = p.ray[k]
+            if not p.point[k] or r is None or r[1] is None or now - p.palm_t[k] > 0.4:
+                continue
+            d = dr(r[1])
+            if d is None:
+                continue
+            arms.append(dict(k=k, o=[round(float(x), 4) for x in pt(r[0])], d=[round(float(x), 5) for x in d]))
+        J = p.J
+        sh = [J[i, :3] for i in (5, 6) if valid(J, i)]
+        hp = [J[i, :3] for i in (11, 12) if valid(J, i)]
+        up = dr(np.mean(sh, 0) - np.mean(hp, 0)) if sh and hp else None
+        out_.append(dict(id=p.id, root=[round(float(x), 3) for x in pt(p.root)] if p.root is not None else None,
+                         up=[round(float(x), 4) for x in up] if up is not None else None, arms=arms))
+    return dict(t=now, frame='W' if world else 'cam', people=out_)
 
 
 NEAR_M = 0.35
@@ -1747,6 +1785,17 @@ def _finish_frame(now):
         lap('features')
     except (OSError, ValueError):
         pass
+    if rays_addr:
+        try:
+            msg_ = json.dumps(rays_msg(now)).encode()
+        except (ValueError, TypeError):
+            msg_ = None
+        for dst_ in rays_addr if msg_ else []:
+            try:
+                out.sendto(msg_, dst_)
+            except OSError:
+                pass
+        lap('rays')
 
 
 GLOW_R, GLOW_REACH, BEAM_W, BEAM_CONE = 0.12, 0.3, 0.04, 0.25     # metres / per metre (as sent)
@@ -1795,6 +1844,7 @@ def cull_smooth(f, j, pid, g, l, now, wide=(False, False)):
 
 
 feat_addr = a.features.rsplit(':', 1); feat_addr = (feat_addr[0], int(feat_addr[1]))
+rays_addr = [(h_, int(p_)) for h_, p_ in (x.strip().rsplit(':', 1) for x in a.rays.split(',') if x.strip())]
 import select, collections
 t_flush = {}
 

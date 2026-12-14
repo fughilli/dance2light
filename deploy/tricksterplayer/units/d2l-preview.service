@@ -1,0 +1,13 @@
+[Unit]
+Description=Searchlight preview and debug page on port 80 (http://tricksterplayer/)
+PartOf=d2l.target
+
+[Service]
+WorkingDirectory=/root/dance2light/calib
+# the firewall only allows ssh on the LAN (Tailscale is open): let port 80 in while this runs
+ExecStartPre=-/run/current-system/sw/bin/iptables -D nixos-fw -p tcp --dport 80 -j nixos-fw-accept
+ExecStartPre=-/run/current-system/sw/bin/iptables -I nixos-fw 1 -p tcp --dport 80 -j nixos-fw-accept
+ExecStart=/root/dance2light/venv/bin/python searchlight_preview.py --http 0.0.0.0:80 --config /var/lib/ci-sensing/demo/searchlights.json --no-multicast
+ExecStopPost=-/run/current-system/sw/bin/iptables -D nixos-fw -p tcp --dport 80 -j nixos-fw-accept
+Restart=always
+RestartSec=2

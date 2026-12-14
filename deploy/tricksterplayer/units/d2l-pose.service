@@ -1,0 +1,12 @@
+[Unit]
+Description=Pose on the CPU (DWPose-s) -> 3D joints: hand_demo (9100), preview (9110), camera view (9109)
+PartOf=d2l.target d2l-kinect.service
+After=d2l-kinect.service
+
+[Service]
+Environment=POSE_THREADS=3 DET_THREADS=2
+WorkingDirectory=/root/dance2light/pose
+ExecStart=/root/dance2light/venv/bin/python pose_service.py --shm /run/kinect/A.shm --source ir --device cpu --mode dw-s --max-people 2 --det-hz 3 --report 30 --debug 127.0.0.1:9109 --osc 127.0.0.1:9100 --osc 127.0.0.1:9110
+Nice=5
+Restart=always
+RestartSec=3

@@ -1,0 +1,8 @@
+[Unit]
+Description=Reset the Kinect's xHCI controller when its USB link wedges (error -71)
+PartOf=d2l.target
+
+[Service]
+ExecStart=/run/current-system/sw/bin/bash /root/dance2light/deploy/tricksterplayer/kinect_guard.sh
+Restart=always
+RestartSec=5

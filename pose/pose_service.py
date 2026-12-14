@@ -143,6 +143,82 @@ def lift(pts, B, kpts_half, near=0.05):
     return out
 
 
+_RAYS = {}                                                # depth-grid pixel -> camera ray (x/z per column, y/z per row)
+
+
+def _rays(pts):
+    """kinect_bridge's points are separable rays (x = rx[col] z, y = ry[row] z): recover the
+    tables from any frame's valid points, once."""
+    if 'x' not in _RAYS:
+        v = pts[..., 3] > 0.5
+        if v.sum() < DW * DH * 0.2:
+            return None
+        with np.errstate(all='ignore'):
+            rx = np.nanmedian(np.where(v, pts[..., 0] / pts[..., 2], np.nan), 0)
+            ry = np.nanmedian(np.where(v, pts[..., 1] / pts[..., 2], np.nan), 1)
+        cc, rr = np.arange(DW), np.arange(DH)
+        okc, okr = np.isfinite(rx), np.isfinite(ry)
+        if okc.sum() < DW // 2 or okr.sum() < DH // 2:
+            return None
+        _RAYS['x'] = np.interp(cc, cc[okc], rx[okc]); _RAYS['y'] = np.interp(rr, rr[okr], ry[okr])
+    return _RAYS['x'], _RAYS['y']
+
+
+TORSO_CONF = 0.3
+
+
+def torso_refine(pts, B, kpts_half, scores, P):
+    """Shoulders and hips from the torso surface, not their own pixels: a hand pointing at the
+    camera covers the shoulder in the image, and the shoulder's depth window then reads the hand
+    (the shoulder->wrist line loses its depth). Depth is sampled over the torso quad (shoulders to
+    hips, shrunk inward; hips estimated below the shoulders if unseen); arms in front are nearer,
+    so the torso is the far, large surface: samples near a high percentile, then a plane
+    z = a + b u + c v through them. Shoulders / hips get the plane's depth on their camera rays.
+    P (lift's output, rows = JOINTS) is changed in place; returns the number of torso samples used."""
+    R = _rays(pts)
+    if R is None or scores[5] < TORSO_CONF or scores[6] < TORSO_CONF:
+        return 0
+    uv = np.concatenate([kpts_half * 2.0, np.ones((len(kpts_half), 1))], 1) @ B     # depth-grid px
+    sl, sr = uv[5], uv[6]
+    w = np.linalg.norm(sr - sl)
+    if w < 4:
+        return 0
+    down = np.array([-(sr - sl)[1], (sr - sl)[0]]) / w                               # perpendicular...
+    if down[1] < 0:
+        down = -down                                                                 # ...pointing down the image
+    hl = uv[11] if scores[11] >= TORSO_CONF else sl + down * 1.5 * w
+    hr = uv[12] if scores[12] >= TORSO_CONF else sr + down * 1.5 * w
+    g = np.linspace(0.15, 0.85, 9)
+    S_, T_ = np.meshgrid(g, g)
+    S_, T_ = S_.ravel()[:, None], T_.ravel()[:, None]
+    q = (1 - T_) * ((1 - S_) * sl + S_ * sr) + T_ * ((1 - S_) * hl + S_ * hr)        # bilinear over the quad
+    c = np.clip(np.rint(q[:, 0]).astype(int), 0, DW - 1); r = np.clip(np.rint(q[:, 1]).astype(int), 0, DH - 1)
+    W_ = pts[r, c]
+    ok = W_[:, 3] > 0.5
+    if ok.sum() < 15:
+        return 0
+    z = W_[ok, 2]; qu = q[ok]
+    zt = np.percentile(z, 75)                                                        # the torso: far, large
+    inl = np.abs(z - zt) < 0.12
+    if inl.sum() < 12:
+        return 0
+    A = np.c_[np.ones(inl.sum()), qu[inl]]
+    coef, *_ = np.linalg.lstsq(A, z[inl], rcond=None)
+    res = z[inl] - A @ coef
+    inl2 = np.abs(res) < 0.06                                                        # one refit without outliers
+    if inl2.sum() >= 12:
+        coef, *_ = np.linalg.lstsq(A[inl2], z[inl][inl2], rcond=None)
+    for j in (5, 6, 11, 12):
+        if scores[j] < TORSO_CONF:
+            continue
+        zj = float(coef[0] + coef[1] * uv[j, 0] + coef[2] * uv[j, 1])
+        if not (0.3 < zj < 8.0):
+            continue
+        cj = int(np.clip(np.rint(uv[j, 0]), 0, DW - 1)); rj = int(np.clip(np.rint(uv[j, 1]), 0, DH - 1))
+        P[j] = (R[0][cj] * zj, R[1][rj] * zj, zj)
+    return int(inl.sum())
+
+
 def colour_px(kpts, f, cam):
     """Keypoints -> full-resolution colour pixels (u, v), -1 where unknown: colour-mode keypoints
     are half-res colour pixels; IR-mode ones are depth-grid pixels x IR_UP, mapped through the
@@ -171,11 +247,59 @@ def osc(addr, vals):
     return s(addr) + s(',' + 'f' * len(vals)) + struct.pack('>%df' % len(vals), *vals)
 
 
+# COCO body skeleton (the first 17 keypoints) for the debug image
+BODY_EDGES = [(5, 7), (7, 9), (6, 8), (8, 10), (5, 6), (5, 11), (6, 12), (11, 12), (11, 13), (13, 15), (12, 14), (14, 16), (0, 5), (0, 6)]
+
+
+def debug_jpeg(img, res, boxes, depth_pts, thr, fps):
+    """The frame the detector saw, half size: person boxes, body skeleton (joints coloured by
+    confidence; hollow = no depth there), each shoulder->wrist chord, the arm joints' scores."""
+    im = cv2.resize(img, (img.shape[1] // 2, img.shape[0] // 2))
+    for b in boxes:
+        x0, y0, x1, y1 = [int(v / 2) for v in b]
+        cv2.rectangle(im, (x0, y0), (x1, y1), (255, 160, 60), 1)
+    k_all, s_all = res
+    for pi in range(len(k_all)):
+        k, sc = k_all[pi] / 2, s_all[pi]
+        P = lambda i: (int(k[i, 0]), int(k[i, 1]))
+        for i, j in BODY_EDGES:
+            if sc[i] > thr and sc[j] > thr:
+                cv2.line(im, P(i), P(j), (200, 200, 200), 1, cv2.LINE_AA)
+        for side, (S_, W_) in enumerate(((5, 9), (6, 10))):
+            if sc[S_] > thr and sc[W_] > thr:
+                cv2.line(im, P(S_), P(W_), (0, 220, 255), 3, cv2.LINE_AA)
+            z3 = depth_pts[pi] if depth_pts is not None else None
+            zs = lambda i: z3[i, 2] if z3 is not None and np.isfinite(z3[i, 2]) and z3[i, 2] > 0.1 else None
+            dz = '' if zs(S_) is None or zs(W_) is None else '  wrist %+.2f m nearer' % (zs(S_) - zs(W_))
+            cv2.putText(im, 'your %s S%.2f E%.2f W%.2f%s' % ('R' if side == 0 else 'L',   # mirrored image: model's left = your right
+                         sc[S_], sc[S_ + 2], sc[W_], dz),
+                        (6, im.shape[0] - 26 + 14 * side), cv2.FONT_HERSHEY_SIMPLEX, 0.4, (0, 220, 255), 1, cv2.LINE_AA)
+            for i in (S_, W_):                       # depth (m from the camera) next to shoulder and wrist
+                if sc[i] > thr:
+                    z = zs(i)
+                    cv2.putText(im, '%.2f' % z if z is not None else 'no z', (P(i)[0] + 6, P(i)[1] - 6),
+                                cv2.FONT_HERSHEY_SIMPLEX, 0.4, (255, 255, 255) if z is not None else (60, 60, 255), 1, cv2.LINE_AA)
+        for i in range(17):
+            c = (60, 220, 60) if sc[i] > 0.6 else (40, 200, 255) if sc[i] > thr else (60, 60, 255)
+            has_z = depth_pts is not None and depth_pts[pi][i, 2] > 0.1
+            cv2.circle(im, P(i), 4, c, -1 if has_z else 1, cv2.LINE_AA)
+    cv2.putText(im, '%d people  %.0f fps' % (len(k_all), fps), (6, 16), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (255, 255, 255), 1, cv2.LINE_AA)
+    for q in (70, 50, 35):
+        ok, jpg = cv2.imencode('.jpg', im, [cv2.IMWRITE_JPEG_QUALITY, q])
+        if ok and len(jpg) < 60000:
+            return jpg.tobytes()
+    return None
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--shm', action='append', required=True)
     ap.add_argument('--osc', action='append', default=None, help='host:port (repeatable): every pose datagram goes to each')
-    ap.add_argument('--mode', default='balanced')
+    ap.add_argument('--mode', default='balanced', help='rtmlib mode (performance|balanced|lightweight), or dw-s / dw-t: small DWPose models for CPU boxes')
+    ap.add_argument('--det-hz', type=float, default=10.0, help='person-detector runs per second (all cameras)')
+    ap.add_argument('--debug', default='', help='host:port: annotated camera JPEGs (~8 Hz) for searchlight_preview.py (udp 9109); empty: off')
+    ap.add_argument('--no-torso', action='store_true', help="shoulders/hips from their own depth window (old), not the torso surface")
+    ap.add_argument('--device', default='cuda', choices=['cuda', 'cpu'], help='cpu: onnxruntime on the CPU (no NVIDIA GPU)')
     ap.add_argument('--max-people', type=int, default=6, help='people per camera')
     ap.add_argument('--det-thr', type=float, default=0.4, help='person detector score threshold')
     ap.add_argument('--source', default='ir', choices=['colour', 'ir', 'auto'],
@@ -187,12 +311,14 @@ def main():
     dsts = [(h, int(p_)) for h, p_ in (o.rsplit(':', 1) for o in (a.osc or ['127.0.0.1:9100']))]
     sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     cams = [Camera(p, a.source) for p in a.shm]
-    eng = GpuPose(mode=a.mode, max_people=a.max_people, det_thr=a.det_thr)
+    eng = GpuPose(mode=a.mode, max_people=a.max_people, det_thr=a.det_thr, device=a.device, det_hz=a.det_hz)
     names = 'ABCD'
     tel = None
     if a.telemetry:
         h_, p_ = a.telemetry.rsplit(':', 1); tel = (h_, int(p_))
     stats, t_rep, t_start = [], time.time(), time.time()
+    dbg = (a.debug.rsplit(':', 1)[0], int(a.debug.rsplit(':', 1)[1])) if a.debug else None
+    t_dbg = 0.0; fps_now = 0.0; t_prev = time.time()
     frames = [None] * len(cams)
     while not a.secs or time.time() - t_start < a.secs:
         t0 = time.perf_counter()
@@ -205,9 +331,11 @@ def main():
         if any(f is None for f in frames):
             continue
         t1 = time.perf_counter(); w1 = time.time()
+        fps_now += (1.0 / max(w1 - t_prev, 1e-3) - fps_now) * 0.1; t_prev = w1
         res = eng([f[0] for f in frames])
         t2 = time.perf_counter(); w2 = time.time()
         msgs = []
+        dbg_pts = []
         for ci, ((k, s), f) in enumerate(zip(res, frames)):
             if got[ci] is None or len(k) == 0:
                 continue
@@ -216,6 +344,9 @@ def main():
                 continue
             for pi in range(len(k)):
                 P = lift(f[1], B, k[pi][JOINTS])
+                if not a.no_torso:
+                    torso_refine(f[1], B, k[pi][JOINTS], s[pi][JOINTS], P)
+                if ci == 0: dbg_pts.append(P)
                 vals = np.concatenate([P, s[pi][JOINTS, None]], 1)
                 vals = np.nan_to_num(vals, nan=0.0).ravel()
                 # + the same joints as colour pixels (u, v, conf) for multi-view triangulation;
@@ -224,6 +355,16 @@ def main():
                 px = np.concatenate([uv, s[pi][JOINTS, None]], 1).ravel()
                 msgs.append(osc('/pose/%s/%d' % (names[ci], pi), [1.0] + vals.tolist() + px.tolist()))
         t3 = time.perf_counter()
+        if dbg is not None and time.time() - t_dbg > 0.12:
+            t_dbg = time.time()
+            try:
+                k0, s0 = res[0]
+                pts = dbg_pts if len(dbg_pts) == len(k0) else None
+                jpg = debug_jpeg(frames[0][0], (k0, s0), eng.tracks.get(0, []), pts, 0.3, fps_now)
+                if jpg:
+                    sock.sendto(jpg, dbg)
+            except (OSError, cv2.error, IndexError):
+                pass
         for m in msgs:
             for dst in dsts:
                 sock.sendto(m, dst)

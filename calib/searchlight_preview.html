@@ -1,0 +1,488 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Searchlight preview</title>
+<style>
+  :root {
+    --bg: #04060c; --panel: #0b101c; --line: #1c2436; --text: #cdd5e3; --muted: #7c879c;
+    --warn: #ffb454; --ok: #6fdc8c;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text);
+    font: 13px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  body { display: flex; }
+  #view { flex: 1; position: relative; min-width: 0; }
+  canvas { display: block; width: 100%; height: 100%; cursor: crosshair; touch-action: none; }
+  #dbg { position: absolute; left: 12px; top: 12px; width: 420px; background: rgba(8,11,20,.92); border: 1px solid var(--line);
+    border-radius: 8px; padding: 8px; font-size: 12px; z-index: 2; }
+  #dbg.off { width: auto; } #dbg.off #dbgBody { display: none; }
+  #dbg img { width: 100%; display: block; border-radius: 4px; background: #000; min-height: 60px; }
+  #dbg .hd { display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px; font-weight: 600; }
+  #dbg .row { display: flex; gap: 8px; margin: 2px 0; } #dbg .k { color: var(--muted); min-width: 92px; }
+  #dbg .good { color: var(--ok); } #dbg .bad { color: var(--warn); }
+  #dbg .legend { color: var(--muted); font-size: 11px; margin: 4px 0 6px; }
+  #hint { position: absolute; left: 14px; bottom: 12px; color: var(--muted); font-size: 12px; pointer-events: none; }
+  #banner { position: absolute; left: 50%; top: 14px; transform: translateX(-50%); background: #2a1d08;
+    border: 1px solid #6b4a12; color: var(--warn); padding: 6px 12px; border-radius: 6px; display: none; max-width: 80%; }
+  aside { width: 330px; background: var(--panel); border-left: 1px solid var(--line); overflow-y: auto; padding: 14px 16px; }
+  h1 { font-size: 15px; margin: 0 0 2px; font-weight: 600; letter-spacing: .01em; }
+  h2 { font-size: 11px; text-transform: uppercase; letter-spacing: .08em; color: var(--muted); margin: 18px 0 8px; font-weight: 600; }
+  .sub { color: var(--muted); font-size: 12px; }
+  .status div { display: flex; gap: 8px; align-items: baseline; }
+  .dot { width: 8px; height: 8px; border-radius: 50%; background: #444; flex: none; transform: translateY(-1px); }
+  .dot.on { background: var(--ok); } .dot.warn { background: var(--warn); }
+  label { display: flex; align-items: center; gap: 8px; margin: 6px 0; }
+  .seg { display: inline-flex; border: 1px solid var(--line); border-radius: 6px; overflow: hidden; }
+  .seg button { background: transparent; color: var(--text); border: 0; padding: 4px 10px; font: inherit; cursor: pointer; }
+  .seg button.sel { background: #1d2a44; }
+  button.plain { background: #141b2b; color: var(--text); border: 1px solid var(--line); border-radius: 6px; padding: 4px 10px; font: inherit; cursor: pointer; }
+  .slider { display: grid; grid-template-columns: 92px 1fr 64px; gap: 8px; align-items: center; margin: 5px 0; }
+  .slider span:last-child { text-align: right; font-variant-numeric: tabular-nums; color: var(--muted); }
+  input[type=range] { width: 100%; accent-color: #7aa7ff; }
+  .light { border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; margin: 8px 0; }
+  .light .hd { display: flex; justify-content: space-between; align-items: baseline; }
+  .light .nm { font-weight: 600; display: flex; gap: 8px; align-items: center; }
+  .sw { width: 10px; height: 10px; border-radius: 2px; }
+  .grid { display: grid; grid-template-columns: 54px 1fr 1fr; gap: 1px 8px; margin-top: 6px; font-variant-numeric: tabular-nums; }
+  .grid .k { color: var(--muted); }
+  .bar { height: 4px; background: #182033; border-radius: 2px; margin-top: 3px; overflow: hidden; }
+  .bar i { display: block; height: 100%; background: #7aa7ff; width: 0; }
+  .bar i.sat { background: var(--warn); }
+  .note { color: var(--muted); font-size: 12px; margin-top: 6px; }
+</style>
+</head>
+<body>
+<div id="view">
+  <canvas id="c"></canvas>
+  <div id="banner"></div>
+  <div id="dbg"><div class="hd"><span>Camera &amp; detector</span><button class="plain" id="dbgToggle">hide</button></div>
+    <div id="dbgBody"><img id="cam" alt="no camera image yet (pose_service.py --debug 127.0.0.1:9109)">
+    <div class="legend">Box: detector · dots: joints (green &gt;0.6, orange &gt;0.3, red low; hollow = no depth) · yellow: shoulder→wrist</div>
+    <div id="dbgText"></div></div></div>
+  <div id="hint">Drag to point · Shift-drag or right-drag to orbit · scroll to zoom</div>
+</div>
+<aside>
+  <h1>Searchlight preview</h1>
+  <div class="sub">What searchlights.py tells the lights, with simulated motors.</div>
+
+  <h2>Status</h2>
+  <div class="status">
+    <div><span class="dot" id="dOsc"></span><span id="sOsc">connecting…</span></div>
+    <div><span class="dot" id="dLive"></span><span id="sLive"></span></div>
+  </div>
+
+  <h2>Tuning</h2>
+  <div class="slider"><span>Elevation offset</span><input type="range" id="elOff" min="-15" max="45" step="1" value="0"><span id="elOffV">–</span></div>
+  <div class="note">Added to every arm's elevation before it reaches the lights, so you can point lower (less tiring) and the beams still go up. Saved on the box by searchlights.py.</div>
+
+  <h2>Virtual person</h2>
+  <label><input type="checkbox" id="virt" checked> Send the virtual person's arms to searchlights.py</label>
+  <div style="display:flex; gap:10px; align-items:center; margin:8px 0">
+    <span class="sub">Drag moves</span>
+    <div class="seg" id="arms">
+      <button data-v="both" class="sel">both arms</button><button data-v="left">left</button><button data-v="right">right</button>
+    </div>
+  </div>
+  <label><input type="checkbox" id="hold"> Keep arms up after releasing the mouse</label>
+  <div class="slider"><span>Tracking noise</span><input type="range" id="noise" min="0" max="8" step="0.5" value="1.5"><span id="noiseV"></span></div>
+  <button class="plain" id="drop">Drop arms</button>
+
+  <h2>Motor model</h2>
+  <div class="slider"><span>Yaw speed</span><input type="range" id="vAz" min="10" max="360" step="2" value="48"><span id="vAzV"></span></div>
+  <div class="slider"><span>Yaw accel</span><input type="range" id="aAz" min="10" max="1000" step="10" value="100"><span id="aAzV"></span></div>
+  <div class="slider"><span>Pitch speed</span><input type="range" id="vEl" min="10" max="360" step="5" value="200"><span id="vElV"></span></div>
+  <div class="slider"><span>Pitch accel</span><input type="range" id="aEl" min="10" max="1000" step="10" value="600"><span id="aElV"></span></div>
+  <div class="note" id="sweep"></div>
+  <div class="note">Not measured: Neal tuned the Roboteq controllers for maximum speed; there is some start/stop lag from inertia, and elevation is much faster than yaw. Yaw defaults fit his "about 8 s for 360°"; pitch is set faster (a guess).</div>
+  <label style="margin-top:10px"><input type="checkbox" id="showCmd" checked> Show the commanded aim (dashed)</label>
+  <label><input type="checkbox" id="showRaw" checked> Show raw detections: skeleton, shoulder→wrist rays (dotted; orange left, pink right)</label>
+  <label><input type="checkbox" id="showHand" checked> Show hand_demo's pointing rays (thin white dashes)</label>
+
+  <h2>Lights</h2>
+  <div id="lights"><div class="sub">None yet: lights appear from the calibration file or the first OSC.</div></div>
+</aside>
+
+<script>
+'use strict';
+const COLS = ['#ffd27a', '#7fd6ff', '#ff9a8a', '#b9a4ff', '#9df2b0', '#ffa8e0'];
+const DEG = Math.PI / 180;
+const $ = id => document.getElementById(id);
+
+// ---- vectors
+const add = (a, b) => [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
+const sub = (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+const mul = (a, s) => [a[0] * s, a[1] * s, a[2] * s];
+const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+const norm = a => { const n = Math.hypot(a[0], a[1], a[2]); return n > 1e-9 ? mul(a, 1 / n) : a; };
+const dirOf = (az, el) => [Math.cos(el * DEG) * Math.cos(az * DEG), Math.cos(el * DEG) * Math.sin(az * DEG), Math.sin(el * DEG)];
+const clamp = (x, lo, hi) => Math.max(lo, Math.min(hi, x));
+const wrap = d => ((d + 180) % 360 + 360) % 360 - 180;
+
+// ---- settings
+const P = { arms: 'both' };
+function bindSlider(id, fmt) {
+  const el = $(id), out = $(id + 'V');
+  const upd = () => { P[id] = +el.value; out.textContent = fmt(+el.value); sweepNote(); };
+  el.addEventListener('input', upd); upd();
+}
+function trapTime(D, v, a) { return D >= v * v / a ? D / v + v / a : 2 * Math.sqrt(D / a); }
+function sweepNote() {
+  if (P.vAz && P.aAz) $('sweep').textContent = `A 360° yaw takes ${trapTime(360, P.vAz, P.aAz).toFixed(1)} s, 180° ${trapTime(180, P.vAz, P.aAz).toFixed(1)} s; 90° pitch ${trapTime(90, P.vEl || 120, P.aEl || 240).toFixed(2)} s.`;
+}
+bindSlider('vAz', v => v + '°/s'); bindSlider('aAz', v => v + '°/s²');
+bindSlider('vEl', v => v + '°/s'); bindSlider('aEl', v => v + '°/s²');
+bindSlider('noise', v => v + '°');
+for (const b of $('arms').querySelectorAll('button')) b.onclick = () => {
+  for (const o of $('arms').querySelectorAll('button')) o.classList.toggle('sel', o === b);
+  P.arms = b.dataset.v;
+};
+
+// ---- tuning: the elevation offset lives in searchlights.py (it saves it); the slider shows its value
+let elOffInit = false, elOffT = 0;
+$('elOff').addEventListener('input', () => {
+  $('elOffV').textContent = (+$('elOff').value >= 0 ? '+' : '') + $('elOff').value + '°';
+  const now = performance.now();
+  if (now - elOffT < 80) return; elOffT = now;
+  fetch('/tune', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ el_offset: +$('elOff').value }) }).catch(() => {});
+});
+$('elOff').addEventListener('change', () =>
+  fetch('/tune', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ el_offset: +$('elOff').value }) }).catch(() => {}));
+function syncElOff() {
+  const S = srv && srv.debug && srv.debug.sl;
+  if (!S || S.el_offset === undefined) { if (!elOffInit) $('elOffV').textContent = 'searchlights.py not running'; return; }
+  if (!elOffInit || document.activeElement !== $('elOff')) {
+    $('elOff').value = S.el_offset; $('elOffV').textContent = (S.el_offset >= 0 ? '+' : '') + S.el_offset.toFixed(0) + '°';
+    elOffInit = true;
+  }
+}
+setInterval(syncElOff, 500);
+
+// ---- server state
+let srv = null, lastMsg = 0;
+const es = new EventSource('/events');
+es.onmessage = e => { srv = JSON.parse(e.data); lastMsg = performance.now(); };
+
+// ---- lights: commanded angles from raw, motors simulated per axis (trapezoidal: speed + accel limits)
+const sim = {};        // name -> {m, e, vm, ve}  (m: yaw relative to heading, deg; e: elevation, deg)
+function cmdOf(L) {
+  const c = L.cfg;
+  if (L.raw_azimuth === undefined && L.raw_elevation === undefined) return null;
+  const ra = L.raw_azimuth ?? c.az_center, re = L.raw_elevation ?? 0.5;
+  return { m: (ra - c.az_center) * c.az_span, e: (re - c.el_zero) * c.el_span };
+}
+function axis(p, v, target, vmax, amax, dt) {
+  const e = target - p;
+  const vdes = Math.sign(e) * Math.min(vmax, Math.sqrt(2 * amax * Math.abs(e)));
+  v += clamp(vdes - v, -amax * dt, amax * dt);
+  if (Math.abs(e) < 0.02 && Math.abs(v) < amax * dt) return [target, 0];
+  return [p + v * dt, v];
+}
+function lightPos(name, i, n, c) {
+  return c.pos || [25, (i - (n - 1) / 2) * 10, 0];
+}
+
+// ---- virtual person (stands at the W origin facing +X; left is +Y)
+const SH = [[0, 0.19, 1.45], [0, -0.19, 1.45]];
+const arms = [{ on: false, d: [0, 0, -1] }, { on: false, d: [0, 0, -1] }];
+let aimPt = null;
+function armsSelected() { return P.arms === 'both' ? [0, 1] : P.arms === 'left' ? [0] : [1]; }
+function pointAt(T) { aimPt = T; for (const k of armsSelected()) { arms[k].on = true; arms[k].d = norm(sub(T, SH[k])); } }
+$('drop').onclick = () => { for (const a of arms) a.on = false; aimPt = null; };
+function gauss() { return Math.sqrt(-2 * Math.log(Math.random() + 1e-12)) * Math.cos(2 * Math.PI * Math.random()); }
+setInterval(() => {
+  if (!$('virt').checked) return;
+  const sig = P.noise * DEG;
+  const out = [];
+  for (let k = 0; k < 2; k++) {
+    if (!arms[k].on) continue;
+    const d = norm(add(arms[k].d, [gauss() * sig, gauss() * sig, gauss() * sig]));
+    out.push({ k, o: add(SH[k], mul(d, 0.6)), d });
+  }
+  fetch('/virtual', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ people: [{ id: 'virtual', root: [0, 0, 1.0], up: [0, 0, 1], arms: out }] }) }).catch(() => {});
+}, 1000 / 30);
+
+// ---- camera
+const cv = $('c'), cx = cv.getContext('2d');
+const cam = { yaw: 0, pitch: 10 * DEG, dist: 45, T: [20, 0, 14], fov: 60 * DEG };
+let W = 0, H = 0, F = 1, dpr = 1;
+function resize() {
+  dpr = window.devicePixelRatio || 1;
+  W = cv.clientWidth; H = cv.clientHeight;
+  cv.width = W * dpr; cv.height = H * dpr; cx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  F = H / 2 / Math.tan(cam.fov / 2);
+}
+window.addEventListener('resize', resize); resize();
+function camBasis() {
+  const f = [Math.cos(cam.pitch) * Math.cos(cam.yaw), Math.cos(cam.pitch) * Math.sin(cam.yaw), Math.sin(cam.pitch)];
+  const r = norm(cross(f, [0, 0, 1])), u = cross(r, f);
+  cam.f = f; cam.r = r; cam.u = u; cam.C = sub(cam.T, mul(f, cam.dist));
+}
+const NEAR = 0.2;
+const toCam = p => { const d = sub(p, cam.C); return [dot(d, cam.r), dot(d, cam.u), dot(d, cam.f)]; };
+const scr = c => [W / 2 + c[0] / c[2] * F, H / 2 - c[1] / c[2] * F];
+function seg(a, b) {
+  let A = toCam(a), B = toCam(b);
+  if (A[2] < NEAR && B[2] < NEAR) return null;
+  if (A[2] < NEAR) { const t = (NEAR - A[2]) / (B[2] - A[2]); A = add(A, mul(sub(B, A), t)); }
+  else if (B[2] < NEAR) { const t = (NEAR - B[2]) / (A[2] - B[2]); B = add(B, mul(sub(A, B), t)); }
+  return [scr(A), scr(B)];
+}
+function line(a, b, style, w = 1, dash = null) {
+  const s = seg(a, b); if (!s) return;
+  cx.strokeStyle = style; cx.lineWidth = w; cx.setLineDash(dash || []);
+  cx.beginPath(); cx.moveTo(...s[0]); cx.lineTo(...s[1]); cx.stroke(); cx.setLineDash([]);
+}
+function pt(p) { const c = toCam(p); return c[2] > NEAR ? scr(c) : null; }
+function mouseRay(mx, my) { return norm(add(cam.f, add(mul(cam.r, (mx - W / 2) / F), mul(cam.u, (H / 2 - my) / F)))); }
+
+// ---- input
+let drag = null;
+cv.addEventListener('contextmenu', e => e.preventDefault());
+cv.addEventListener('pointerdown', e => {
+  cv.setPointerCapture(e.pointerId);
+  drag = { mode: (e.button === 2 || e.shiftKey) ? 'orbit' : 'point', x: e.offsetX, y: e.offsetY };
+  if (drag.mode === 'point') pointFromMouse(e.offsetX, e.offsetY);
+});
+cv.addEventListener('pointermove', e => {
+  if (!drag) return;
+  if (drag.mode === 'orbit') {
+    cam.yaw -= (e.offsetX - drag.x) * 0.005; cam.pitch = clamp(cam.pitch + (e.offsetY - drag.y) * 0.005, -0.3, 1.45);
+    drag.x = e.offsetX; drag.y = e.offsetY;
+  } else pointFromMouse(e.offsetX, e.offsetY);
+});
+cv.addEventListener('pointerup', () => {
+  if (drag && drag.mode === 'point' && !$('hold').checked) { for (const k of armsSelected()) arms[k].on = false; aimPt = null; }
+  drag = null;
+});
+cv.addEventListener('wheel', e => { e.preventDefault(); cam.dist = clamp(cam.dist * Math.exp(e.deltaY * 0.001), 5, 400); }, { passive: false });
+function pointFromMouse(mx, my) {
+  camBasis();
+  const d = mouseRay(mx, my), S = [0, 0, 1.45], R = 200;
+  const oc = sub(cam.C, S), b = dot(d, oc), c = dot(oc, oc) - R * R;
+  const t = -b + Math.sqrt(Math.max(b * b - c, 0));
+  pointAt(add(cam.C, mul(d, t)));
+}
+
+// ---- stars (fixed directions far away)
+const stars = [];
+for (let i = 0; i < 260; i++) {
+  const az = Math.random() * 360, el = Math.asin(Math.random()) / DEG;
+  stars.push([mul(dirOf(az, el), 4000), Math.random()]);
+}
+
+// ---- frame
+let tPrev = performance.now();
+function frame(now) {
+  requestAnimationFrame(frame);                 // first, so one bad frame can't stop the loop
+  try { draw(now); } catch (e) { console.error(e); }
+}
+function draw(now) {
+  const dt = Math.min((now - tPrev) / 1000, 0.1); tPrev = now;
+  camBasis();
+  // sky + ground
+  const hz = pt(add(cam.C, mul(norm([cam.f[0], cam.f[1], 0]), 1e5)));
+  const hy = hz ? clamp(hz[1], -10, H + 10) : (cam.pitch > 0 ? H + 10 : -10);
+  const g = cx.createLinearGradient(0, 0, 0, Math.max(hy, 1));
+  g.addColorStop(0, '#02040a'); g.addColorStop(1, '#0d1630');
+  cx.fillStyle = g; cx.fillRect(0, 0, W, H);
+  cx.fillStyle = '#05070b'; cx.fillRect(0, hy, W, H - hy);
+  for (const [p, b] of stars) { const s = pt(add(cam.C, p)); if (s && s[1] < hy) { cx.fillStyle = `rgba(255,255,255,${0.25 + 0.5 * b})`; cx.fillRect(s[0], s[1], 1.2, 1.2); } }
+  for (let x = -200; x <= 200; x += 20) {
+    line([x, -200, 0], [x, 200, 0], 'rgba(90,110,150,0.16)');
+    line([-200, x, 0], [200, x, 0], 'rgba(90,110,150,0.16)');
+  }
+  line([0, 0, 0], [8, 0, 0], 'rgba(160,180,220,0.5)', 1.5);          // +X: azimuth 0
+  const xs = pt([9, 0, 0]); if (xs) { cx.fillStyle = 'rgba(160,180,220,0.7)'; cx.font = '11px system-ui'; cx.fillText('az 0', xs[0] + 4, xs[1]); }
+
+  // lights
+  const names = srv ? Object.keys(srv.lights) : [];
+  const rows = [];
+  cx.globalCompositeOperation = 'lighter';
+  names.forEach((n, i) => {
+    const L = srv.lights[n], c = L.cfg, col = COLS[i % COLS.length];
+    const pos = lightPos(n, i, names.length, c);
+    const cmd = cmdOf(L);
+    const s = sim[n] || (sim[n] = { m: cmd ? cmd.m : 0, e: cmd ? cmd.e : 45, vm: 0, ve: 0 });
+    if (cmd) {
+      [s.m, s.vm] = axis(s.m, s.vm, cmd.m, P.vAz, P.aAz, dt);
+      [s.e, s.ve] = axis(s.e, s.ve, cmd.e, P.vEl, P.aEl, dt);
+    }
+    const dAct = dirOf(c.heading + s.m, s.e);
+    // coverage arc on the ground: raw 0..1
+    cx.globalCompositeOperation = 'source-over';
+    const a0 = c.heading - c.az_center * c.az_span, a1 = c.heading + (1 - c.az_center) * c.az_span;
+    let prev = null;
+    for (let j = 0; j <= 24; j++) {
+      const az = a0 + (a1 - a0) * j / 24, q = add(pos, mul(dirOf(az, 0), 5));
+      if (prev) line(prev, q, col + '55', 1.5); prev = q;
+    }
+    line(pos, add(pos, mul(dirOf(a0, 0), 5)), col + '55'); line(pos, add(pos, mul(dirOf(a1, 0), 5)), col + '55');
+    const b = pt(pos);
+    if (b) { cx.fillStyle = col; cx.beginPath(); cx.arc(b[0], b[1], 4, 0, 7); cx.fill(); cx.font = '12px system-ui'; cx.fillText(n, b[0] + 7, b[1] + 4); }
+    cx.globalCompositeOperation = 'lighter';
+    // beam
+    if (cmd) {
+      const sg = seg(pos, add(pos, mul(dAct, 900)));
+      if (sg) {
+        const gr = cx.createLinearGradient(...sg[0], ...sg[1]);
+        gr.addColorStop(0, col + 'ff'); gr.addColorStop(0.5, col + '40'); gr.addColorStop(1, col + '00');
+        for (const [w, al] of [[16, 0.08], [7, 0.2], [2.2, 0.9]]) {
+          cx.globalAlpha = al; cx.strokeStyle = gr; cx.lineWidth = w;
+          cx.beginPath(); cx.moveTo(...sg[0]); cx.lineTo(...sg[1]); cx.stroke();
+        }
+        cx.globalAlpha = 1;
+      }
+      if ($('showCmd').checked) line(pos, add(pos, mul(dirOf(c.heading + cmd.m, cmd.e), 900)), col + '70', 1, [6, 6]);
+    }
+    const lag = cmd ? Math.acos(clamp(dot(dAct, dirOf(c.heading + cmd.m, cmd.e)), -1, 1)) / DEG : null;
+    rows.push({ n, col, cmd, s, c, lag, age: L.t ? srv.t - L.t : null });
+  });
+  cx.globalCompositeOperation = 'source-over';
+
+  // virtual person
+  const fig = '#e8ecf4';
+  line([0, 0.12, 0], [0, 0.1, 0.9], fig, 2); line([0, -0.12, 0], [0, -0.1, 0.9], fig, 2);
+  line([0, 0, 0.9], [0, 0, 1.45], fig, 2); line(SH[0], SH[1], fig, 2);
+  const head = pt([0, 0, 1.65]); if (head) { cx.strokeStyle = fig; cx.lineWidth = 2; cx.beginPath(); cx.arc(head[0], head[1], Math.max(2, 0.13 / toCam([0, 0, 1.65])[2] * F), 0, 7); cx.stroke(); }
+  for (let k = 0; k < 2; k++) {
+    const d = arms[k].on ? arms[k].d : [0, (k ? -1 : 1) * 0.08, -1];
+    const hand = add(SH[k], mul(norm(d), 0.6));
+    line(SH[k], hand, fig, 2.5);
+    if (arms[k].on) line(hand, add(hand, mul(arms[k].d, 200)), 'rgba(232,236,244,0.22)', 1);
+  }
+  if (aimPt) { const s = pt(aimPt); if (s) { cx.strokeStyle = 'rgba(255,255,255,.7)'; cx.lineWidth = 1; cx.beginPath(); cx.arc(s[0], s[1], 7, 0, 7); cx.stroke(); } }
+
+  // live Kinect people. Room frame (W): as sent. Camera frame: rotated into W exactly as
+  // searchlights.py does (z = its learned up, x = camera +Z made level), and moved so the person's
+  // hips sit at the virtual person's spot, facing +X like it (only directions matter for parallel beams).
+  if (srv) drawLive();
+
+  panel(rows);
+}
+
+// ---- live people: raw pose joints (unfiltered, dotted shoulder->wrist rays) and hand_demo's rays
+function camToW(up) {      // as searchlights.py cam_basis: x = toward the camera (level), z = up, y = z × x (rotation; the image is mirrored)
+  const z = norm(up), f = [0, 0, -1];
+  let x = sub(f, mul(z, dot(f, z))); x = Math.hypot(...x) > 1e-6 ? norm(x) : [1, 0, 0];
+  const y = cross(z, x);
+  return v => [dot(v, x), dot(v, y), dot(v, z)];
+}
+const RAW_COL = ['#ffb347', '#ff6fd8'];         // left, right arm
+function drawLive() {
+  const D = srv.debug || {}, S = D.sl;
+  const up = S && S.up_cam ? S.up_cam : [0, 1, 0];
+  const R = camToW(up);
+  const HIP = [0, 0, 0.95];
+  const ok = (J, i) => J[i] && J[i][3] > 0.3 && J[i][2] > 0.1;
+  // raw pose: every arm, every frame
+  if ($('showRaw').checked && D.pose) for (const J of D.pose) {
+    const hips = [11, 12].filter(i => ok(J, i)), shs = [5, 6].filter(i => ok(J, i));
+    const ref = hips.length ? hips : shs;
+    if (!ref.length) continue;
+    const c0 = mul(ref.map(i => J[i].slice(0, 3)).reduce(add), 1 / ref.length);
+    const off = hips.length ? HIP : add(HIP, [0, 0, 0.5]);
+    const W = i => add(R(sub(J[i].slice(0, 3), c0)), off);
+    for (const [i, j] of [[5, 7], [7, 9], [6, 8], [8, 10], [5, 6], [5, 11], [6, 12], [11, 12], [11, 13], [13, 15], [12, 14], [14, 16]])
+      if (ok(J, i) && ok(J, j)) line(W(i), W(j), 'rgba(95,224,255,0.8)', 1.5);
+    for (const k of [0, 1]) {
+      const sI = 5 + k, wI = 9 + k;
+      if (!ok(J, sI) || !ok(J, wI)) continue;
+      const a = W(sI), b = W(wI), d = norm(sub(b, a));
+      const col = RAW_COL[1 - k];                                          // mirrored image: model's left = the person's right
+      line(a, b, col, 3);
+      line(b, add(b, mul(d, 300)), col, 1.5, [2, 6]);                      // dotted: raw shoulder->wrist ray
+    }
+  }
+  // hand_demo's pointing rays (what searchlights.py receives): thin dashed
+  if ($('showHand').checked && D.rays && D.rays.people) {
+    const cam = D.rays.frame === 'cam';
+    for (const p of D.rays.people) {
+      if (!p.arms.length) continue;
+      const root = p.root || p.arms[0].o;
+      for (const r of p.arms) {
+        const o = cam ? add(R(sub(r.o, root)), HIP) : r.o, d = cam ? norm(R(r.d)) : r.d;
+        line(o, add(o, mul(d, 300)), 'rgba(255,255,255,0.55)', 1, [10, 6]);
+      }
+    }
+  }
+}
+
+// ---- side panel
+let tPanel = 0;
+function fmt(x, d = 0) { return x === null || x === undefined ? '–' : (x >= 0 ? '' : '−') + Math.abs(x).toFixed(d) + '°'; }
+// ---- debug panel: camera image + why the gesture does / doesn't register
+let camAge = null;
+$('dbgToggle').onclick = () => { const d = $('dbg'); d.classList.toggle('off'); $('dbgToggle').textContent = d.classList.contains('off') ? 'show' : 'hide'; };
+setInterval(() => {
+  if ($('dbg').classList.contains('off') || !srv || !srv.debug) return;
+  const ca = srv.debug.cam_age;
+  if (ca !== null && ca < 2) $('cam').src = '/cam.jpg?' + Date.now();
+}, 125);
+const esc = x => String(x).replace(/[&<>]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' })[c]);
+function debugPanel() {
+  if (!srv || !srv.debug || $('dbg').classList.contains('off')) return;
+  const D = srv.debug, rows = [];
+  const row = (k, v, cls = '') => rows.push(`<div class="row"><span class="k">${k}</span><span class="${cls}">${v}</span></div>`);
+  row('camera', D.cam_age === null ? 'no image (pose_service --debug off?)' : D.cam_age < 1 ? 'live' : `stale ${D.cam_age.toFixed(0)} s`, D.cam_age !== null && D.cam_age < 1 ? 'good' : 'bad');
+  const H = D.hand;
+  if (!H) row('hand_demo', 'no status (not running?)', 'bad');
+  else if (!H.people.length) row('hand_demo', `no person tracked (pose ${H.pose_age === null ? '–' : H.pose_age.toFixed(1) + ' s'} old)`, 'bad');
+  else for (const p of H.people) {
+    const arm = k => (p.point && p.point[k]) ? '<span class="good">pointing</span>' : '<span class="bad">not pointing</span>';
+    row(`person ${esc(p.id)}`, `${p.nj} body joints with depth · your L ${arm(1)} · your R ${arm(0)}`);
+  }
+  const S = D.sl;
+  if (!S) row('searchlights', 'no verdicts (searchlights.py --debug off, or not running?)', 'bad');
+  else {
+    if (S.frame === 'cam') row('note', 'camera frame: az 0° = toward the camera (your front), +90° = your left, −90° = your right');
+    row('frame / up', `${esc(S.frame || '–')} · up ${S.up_cam ? S.up_cam.map(x => x.toFixed(2)).join(', ') : '–'}`);
+    row('driving', S.owner === null ? 'nobody' : `person ${esc(S.owner)}`, S.owner === null ? '' : 'good');
+    for (const p of S.people) {
+      const arms = p.arms.map(r => `${r.k ? 'R' : 'L'} az ${r.az.toFixed(0)}° el ${r.el.toFixed(0)}°${r.ok ? '' : ' ✗'}`).join(' · ') || 'no arms';
+      row(`verdict ${esc(p.id)}`, `${esc(p.why)}<br><span class="sub">${arms}${p.sep === null ? '' : ` · ${p.sep.toFixed(0)}° apart`}</span>`, p.gesture ? 'good' : 'bad');
+    }
+    if (!S.people.length) row('verdict', 'no people in the rays (hand_demo sends only tracked people)', 'bad');
+  }
+  $('dbgText').innerHTML = rows.join('');
+}
+
+function panel(rows) {
+  const now = performance.now();
+  if (now - tPanel < 100) return; tPanel = now;
+  debugPanel();
+  const conn = srv !== null && now - lastMsg < 1000;
+  const osc = srv && srv.osc_age !== null && srv.osc_age < 2;
+  $('dOsc').className = 'dot ' + (osc ? 'on' : conn ? 'warn' : '');
+  $('sOsc').textContent = !conn ? 'no connection to searchlight_preview.py' :
+    osc ? `OSC from ${srv.osc_src}, ${srv.osc_age.toFixed(1)} s ago` :
+    srv.osc_age !== null ? `last OSC ${srv.osc_age.toFixed(0)} s ago (nobody pointing)` : 'no OSC yet';
+  const nl = srv ? srv.live.length : 0;
+  $('dLive').className = 'dot ' + (nl ? 'on' : '');
+  $('sLive').textContent = nl ? `Kinect: ${nl} ${nl === 1 ? 'person' : 'people'}` + (srv.live_frame === 'W' ? '' : ' (camera frame, drawn at the figure)') : 'Kinect: nobody (or hand_demo not running)';
+  const pointing = arms.some(a => a.on) && $('virt').checked;
+  const ban = $('banner');
+  if (pointing && conn && !osc) { ban.style.display = 'block'; ban.textContent = 'The virtual person is pointing, but no searchlight OSC is arriving. Is searchlights.py running and sending to this host? Both arms must be up and roughly parallel (above 20°) unless it runs with --mode any.'; }
+  else ban.style.display = 'none';
+  const box = $('lights');
+  if (!rows.length) return;
+  box.innerHTML = rows.map(r => {
+    const cAz = r.cmd ? wrap(r.c.heading + r.cmd.m) : null, cEl = r.cmd ? r.cmd.e : null;
+    const fa = Math.abs(r.s.vm) / P.vAz, fe = Math.abs(r.s.ve) / P.vEl;
+    return `<div class="light"><div class="hd"><span class="nm"><span class="sw" style="background:${r.col}"></span>Light ${r.n}</span>
+      <span class="sub">${r.age === null ? 'no command yet' : r.age < 1 ? 'live' : r.age.toFixed(0) + ' s ago'}</span></div>
+      <div class="grid"><span></span><span class="k">azimuth</span><span class="k">elevation</span>
+      <span class="k">command</span><span>${fmt(cAz, 1)}</span><span>${fmt(cEl, 1)}</span>
+      <span class="k">actual</span><span>${fmt(wrap(r.c.heading + r.s.m), 1)}</span><span>${fmt(r.s.e, 1)}</span>
+      <span class="k">speed</span><span>${Math.abs(r.s.vm).toFixed(0)}°/s<div class="bar"><i class="${fa > 0.98 ? 'sat' : ''}" style="width:${clamp(fa, 0, 1) * 100}%"></i></div></span>
+      <span>${Math.abs(r.s.ve).toFixed(0)}°/s<div class="bar"><i class="${fe > 0.98 ? 'sat' : ''}" style="width:${clamp(fe, 0, 1) * 100}%"></i></div></span></div>
+      <div class="note">Lag ${r.lag === null ? '–' : r.lag.toFixed(1) + '°'} · heading ${r.c.heading.toFixed(0)}°, ${r.c.az_span.toFixed(0)}° per 0..1${r.c.pos ? '' : ' · position not set (drawn in a row)'}</div></div>`;
+  }).join('');
+}
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>
