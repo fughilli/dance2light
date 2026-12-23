@@ -3,7 +3,11 @@
 #   kinect-bridge  libfreenect2 + capture/kinect_bridge.cpp (depth decode via OpenCL on the Vega)
 #   python         numpy, scipy, OpenCV, onnxruntime (CPU) for pose_service / hand_demo / searchlights
 #   mesa-opencl    Mesa's rusticl OpenCL driver (radeonsi) for the bridge
-{ pkgs ? import (builtins.getFlake "nixpkgs") { } }:
+# nixpkgs is pinned so every controller gets identical software (nixpkgs-unstable, 2026-12-22).
+{ pkgs ? import (builtins.fetchTarball {
+    url = "https://github.com/NixOS/nixpkgs/archive/1e69be93f90631933f1b6cb823bc985c152d2575.tar.gz";
+    sha256 = "1l2gfhv0j1fcfld8yclkp2qcq177v03li37rljv1gww4gyz4zk0w";
+  }) { } }:
 let
   libfreenect2 = pkgs.callPackage ../../nix/pkgs/libfreenect2.nix { };
 in {
@@ -20,4 +24,6 @@ in {
   };
   python = pkgs.python3.withPackages (ps: with ps; [ numpy scipy opencv4 onnxruntime onnx tqdm pip ]);
   mesa-opencl = pkgs.mesa.opencl;
+  # full firmware set for boxes whose system has none (sbc-deploy amd64 installs; see hwfix.sh)
+  firmware = pkgs.symlinkJoin { name = "d2l-firmware"; paths = [ pkgs.linux-firmware pkgs.wireless-regdb ]; };
 }

@@ -4,6 +4,9 @@
   hand_demo.py --rays 127.0.0.1:9107  ->  searchlights.py  ->  OSC 224.0.0.1:8888 (multicast)
       /<light>/raw_azimuth  f 0..1        (github.com/robgaunt/flashlight, searchlight.py)
       /<light>/raw_elevation f 0..1
+  or, with "endpoints": "direct" in --config (Neal's newer addresses, not rescaled by TouchOSC's limits):
+      /<light>/raw_azimuth_direct180  f 0..1   0 = 90 deg CCW, 0.5 = heading, 1 = 90 deg CW  (az_span -180)
+      /<light>/raw_elevation_direct   f 0..1   0 = horizontal, 0.5 = vertical, 1 = over the top (el_span 180)
 
 Stand in view of the camera, torso and both hands visible, for --debounce s, and every searchlight
 swivels to aim where you point. One person drives at a time: whoever points first keeps the
@@ -131,6 +134,11 @@ def load_config():
 
 
 cfg = load_config()
+ENDPOINTS = cfg.get('endpoints', 'raw')
+if ENDPOINTS not in ('raw', 'direct'):
+    sys.exit('searchlights: "endpoints" must be "raw" or "direct", not %r' % ENDPOINTS)
+AZ_ADDR, EL_ADDR = ('raw_azimuth_direct180', 'raw_elevation_direct') if ENDPOINTS == 'direct' else ('raw_azimuth', 'raw_elevation')
+ENDPOINT_DEFAULTS = dict(az_span=-180.0, el_span=180.0) if ENDPOINTS == 'direct' else {}
 TUNE_PATH = a.tune or os.path.join(os.path.dirname(os.path.abspath(a.config)), 'searchlights_tune.json')
 tune = dict(el_offset=0.0, swap=False, flip_az=False, az_offset={})   # swap: lights take the other arm (split mode); flip_az: reverse every light's yaw
 try:
@@ -196,7 +204,7 @@ def raise_el(d, off):
 names = [n.strip() for n in a.lights.split(',') if n.strip()] or sorted(cfg.get('lights', {})) or ['1', '2']
 lights = {}
 for n in names:
-    L = dict(DEFAULT_LIGHT); L.update(cfg.get('lights', {}).get(n, {}))
+    L = dict(DEFAULT_LIGHT); L.update(ENDPOINT_DEFAULTS); L.update(cfg.get('lights', {}).get(n, {}))
     L.update(name=n, az=None, el=None, sent=(None, None), t_sent=0.0)
     if L['arm'] is None:                          # not set in --config: alternate left, right, ...
         L['arm'] = ('left', 'right')[len(lights) % 2] if a.mode == 'split' else 'both'
@@ -244,8 +252,8 @@ def aim(L, az, el, now, force=False, park=False):
     ra, re = to_raw(L, az, el, park)
     pa, pe = L['sent']
     if force or pa is None or abs(ra - pa) > 0.002 or abs(re - pe) > 0.002 or now - L['t_sent'] > 1.0:
-        send('/%s/raw_azimuth' % L['name'], ra)
-        send('/%s/raw_elevation' % L['name'], re)
+        send('/%s/%s' % (L['name'], AZ_ADDR), ra)
+        send('/%s/%s' % (L['name'], EL_ADDR), re)
         L['sent'] = (ra, re); L['t_sent'] = now
 
 
@@ -441,9 +449,9 @@ def calibrate():
     for n, L in lights.items():
         print('\n== light %s' % n, flush=True)
         A0, A1, E0, E1, EC = 0.35, 0.65, 0.35, 0.7, 0.35
-        send('/%s/raw_elevation' % n, EC); send('/%s/raw_azimuth' % n, A0)
+        send('/%s/%s' % (n, EL_ADDR), EC); send('/%s/%s' % (n, AZ_ADDR), A0)
         d0 = wait_point('  light %s -> raw_azimuth %.2f: point at its beam' % (n, A0))
-        send('/%s/raw_azimuth' % n, A1)
+        send('/%s/%s' % (n, AZ_ADDR), A1)
         d1 = wait_point('  light %s -> raw_azimuth %.2f: point at its beam' % (n, A1)) if d0 else None
         if d0 and d1:
             span = wrap(az_el(d1)[0] - az_el(d0)[0]) / (A1 - A0)
@@ -453,9 +461,9 @@ def calibrate():
                 L['az_span'] = round(span, 2)
                 L['heading'] = round(wrap(az_el(d0)[0] + (L['az_center'] - A0) * span), 2)
                 print('  azimuth: heading %.1f deg at raw %.2f, %.1f deg per 0..1' % (L['heading'], L['az_center'], L['az_span']), flush=True)
-        send('/%s/raw_azimuth' % n, L['az_center']); send('/%s/raw_elevation' % n, E0)
+        send('/%s/%s' % (n, AZ_ADDR), L['az_center']); send('/%s/%s' % (n, EL_ADDR), E0)
         e0 = wait_point('  light %s -> raw_elevation %.2f: point at its beam' % (n, E0))
-        send('/%s/raw_elevation' % n, E1)
+        send('/%s/%s' % (n, EL_ADDR), E1)
         e1 = wait_point('  light %s -> raw_elevation %.2f: point at its beam' % (n, E1)) if e0 else None
         if e0 and e1:
             de = az_el(e1)[1] - az_el(e0)[1]

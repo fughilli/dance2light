@@ -17,7 +17,7 @@ preview, alongside anyone the Kinect sees.
 
 Stdlib only; the page draws with a plain canvas (no CDN), so it works offline.
 """
-import argparse, json, os, socket, struct, threading, time
+import argparse, ipaddress, json, math, os, shutil, socket, struct, subprocess, threading, time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -32,21 +32,143 @@ ap.add_argument('--debug-in', type=int, default=9109, help="debug feeds: pose_se
 ap.add_argument('--pose-in', type=int, default=9110, help="pose_service.py's raw 3D joints (add --osc 127.0.0.1:9110 there): drawn unfiltered")
 ap.add_argument('--status', default='/run/demo/status.json', help="hand_demo.py's status file (per-arm pointing state)")
 ap.add_argument('--config', default='/var/lib/ci-sensing/demo/searchlights.json', help="searchlights.py's calibration (light headings, spans, positions)")
+ap.add_argument('--env', default='/var/lib/ci-sensing/demo/searchlights.env',
+                help="searchlights.py's network settings (D2L_CONTROLLER, D2L_PORT, D2L_MCAST), edited on /settings")
+ap.add_argument('--restart', default='systemctl restart d2l-searchlights.service',
+                help='command run after /settings saves, so searchlights.py picks the change up ("" for none)')
 a = ap.parse_args()
 
 HTML = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'searchlight_preview.html')
+SETTINGS_HTML = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'searchlight_settings.html')
+
+# ---- /settings: searchlights.py's config file and network env, edited from the page
+ENV_DEFAULTS = dict(D2L_CONTROLLER='192.168.207.31', D2L_PORT='8888', D2L_MCAST='224.0.0.1')
+LIGHT_NUM = dict(heading=(-360.0, 360.0), az_center=(0.0, 1.0), az_span=(-720.0, 720.0), el_zero=(-1.0, 1.0), el_span=(-360.0, 360.0))
+
+
+def read_env():
+    env = dict(ENV_DEFAULTS)
+    try:
+        for line in open(a.env):
+            k, _, v = line.strip().partition('=')
+            if k in env and v:
+                env[k] = v
+    except OSError:
+        pass
+    return env
+
+
+def read_config():
+    try:
+        return json.load(open(a.config))
+    except (OSError, ValueError):
+        return {}
+
+
+def write_atomic(path, text):
+    if os.path.exists(path):
+        shutil.copy2(path, path + '.bak')               # one step of undo
+    tmp = path + '.tmp'
+    with open(tmp, 'w') as f:
+        f.write(text)
+    os.replace(tmp, path)
+
+
+def check_settings(body):
+    """Validate a /settings save: returns (new config dict, new env dict); raises ValueError with a message."""
+    net = body.get('network') or {}
+    ctl = str(net.get('controller', '')).strip()
+    try:
+        ipaddress.IPv4Address(ctl)
+    except ValueError:
+        raise ValueError('controller IP %r is not an IPv4 address' % ctl)
+    try:
+        port = int(net.get('port'))
+    except (TypeError, ValueError):
+        raise ValueError('port must be a number')
+    if not 1 <= port <= 65535:
+        raise ValueError('port must be 1..65535')
+    mc = str(net.get('mcast', '')).strip()
+    try:
+        if not ipaddress.IPv4Address(mc).is_multicast:
+            raise ValueError
+    except ValueError:
+        raise ValueError('multicast group %r is not a 224.0.0.0/4 address' % mc)
+    ep = body.get('endpoints')
+    if ep not in ('raw', 'direct'):
+        raise ValueError('OSC addresses must be "raw" or "direct"')
+    lights_in = body.get('lights')
+    if not isinstance(lights_in, dict) or not lights_in:
+        raise ValueError('at least one light is needed')
+    old = read_config()
+    cfg = dict(old); cfg['endpoints'] = ep
+    lights = {}
+    for name, L in lights_in.items():
+        name = str(name).strip()
+        if not name or not name.replace('-', '').replace('_', '').isalnum() or name == 'all':
+            raise ValueError('light name %r: use letters/digits (and not "all")' % name)
+        out = dict((old.get('lights') or {}).get(name, {}))   # keep what the page doesn't edit (pos, ...)
+        for k, (lo, hi) in LIGHT_NUM.items():
+            if L.get(k) in (None, ''):
+                out.pop(k, None)                         # blank: searchlights.py's default
+                continue
+            try:
+                v = float(L[k])
+            except (TypeError, ValueError):
+                raise ValueError('light %s: %s must be a number' % (name, k))
+            if not (lo <= v <= hi) or not math.isfinite(v):
+                raise ValueError('light %s: %s must be within %g..%g' % (name, k, lo, hi))
+            if k in ('az_span', 'el_span') and v == 0:
+                raise ValueError('light %s: %s can\'t be 0' % (name, k))
+            out[k] = v
+        arm = L.get('arm') or None
+        if arm not in (None, 'left', 'right', 'both'):
+            raise ValueError('light %s: arm must be left, right or both' % name)
+        if arm:
+            out['arm'] = arm
+        else:
+            out.pop('arm', None)
+        lights[name] = out
+    cfg['lights'] = lights
+    env = dict(D2L_CONTROLLER=ctl, D2L_PORT=str(port), D2L_MCAST=mc)
+    return cfg, env
+
+
+def save_settings(body):
+    cfg, env = check_settings(body)
+    write_atomic(a.config, json.dumps(cfg, indent=1) + '\n')
+    write_atomic(a.env, ''.join('%s=%s\n' % kv for kv in env.items()))
+    msg = 'saved'
+    if a.restart:
+        r = subprocess.run(a.restart, shell=True, capture_output=True, text=True, timeout=30)
+        msg = 'saved; searchlights restarted' if r.returncode == 0 else 'saved, but restarting failed: %s' % (r.stderr or r.stdout).strip()[:200]
+    print('searchlight_preview: settings %s (controller %s:%s, %s, lights %s)' % (
+        msg, env['D2L_CONTROLLER'], env['D2L_PORT'], cfg['endpoints'], ','.join(cfg['lights'])), flush=True)
+    return msg
+
+
+def settings_json():
+    cfg = read_config(); env = read_env()
+    with lock:
+        sl = state['sl'] if state['sl_t'] and time.time() - state['sl_t'] < 3 else None
+    return dict(network=dict(controller=env['D2L_CONTROLLER'], port=int(env['D2L_PORT']), mcast=env['D2L_MCAST']),
+                endpoints=cfg.get('endpoints', 'raw'), lights=cfg.get('lights', {}),
+                tune=None if not sl else {k: sl.get(k) for k in ('el_offset', 'swap', 'flip_az', 'az_offset')},
+                hostname=socket.gethostname(), editable=os.access(os.path.dirname(os.path.abspath(a.config)), os.W_OK))
+
 DEFAULT_LIGHT = dict(heading=0.0, az_center=0.5, az_span=360.0, el_zero=0.0, el_span=90.0, pos=None, arm='both')
 
 lock = threading.Lock()
 state = dict(lights={}, osc_src=None, osc_t=None, live=None, live_t=None, jpg=None, jpg_t=None, sl=None, sl_t=None, pose={})
-cfg_cache = dict(mtime=None, lights={})
+cfg_cache = dict(mtime=None, lights={}, endpoints='raw')
 
 
 def config():
     try:
         mt = os.path.getmtime(a.config)
         if mt != cfg_cache['mtime']:
-            cfg_cache['lights'] = json.load(open(a.config)).get('lights', {})
+            j = json.load(open(a.config))
+            cfg_cache['lights'] = j.get('lights', {}); cfg_cache['endpoints'] = j.get('endpoints', 'raw')
             cfg_cache['mtime'] = mt
     except (OSError, ValueError):
         cfg_cache['mtime'] = None; cfg_cache['lights'] = {}
@@ -86,7 +208,10 @@ def osc_rx():
         except (ValueError, struct.error, UnicodeDecodeError):
             continue
         parts = addr.strip('/').split('/')
-        if len(parts) != 2 or parts[1] not in ('raw_azimuth', 'raw_elevation') or not vals:
+        if len(parts) != 2 or not vals:
+            continue
+        parts[1] = {'raw_azimuth_direct180': 'raw_azimuth', 'raw_elevation_direct': 'raw_elevation'}.get(parts[1], parts[1])
+        if parts[1] not in ('raw_azimuth', 'raw_elevation'):
             continue
         with lock:
             names = list(set(state['lights']) | set(config())) if parts[0] == 'all' else [parts[0]]
@@ -164,7 +289,10 @@ def snapshot():
         names = sorted(set(cfg) | set(state['lights']), key=lambda n: (len(n), n))
         lights = {}
         for n in names:
-            c = dict(DEFAULT_LIGHT); c.update(cfg.get(n, {}))
+            c = dict(DEFAULT_LIGHT)
+            if cfg_cache['endpoints'] == 'direct':      # Neal's direct addresses (searchlights.py: ENDPOINT_DEFAULTS)
+                c.update(az_span=-180.0, el_span=180.0)
+            c.update(cfg.get(n, {}))
             lights[n] = dict(cfg=c, **state['lights'].get(n, {}))
         live = state['live'] if state['live_t'] and now - state['live_t'] < 0.5 else None
         dbg = dict(cam_age=now - state['jpg_t'] if state['jpg_t'] else None,
@@ -183,8 +311,8 @@ class H(BaseHTTPRequestHandler):
         pass
 
     def do_GET(self):
-        if self.path in ('/', '/index.html'):
-            body = open(HTML, 'rb').read()
+        if self.path in ('/', '/index.html', '/settings'):
+            body = open(SETTINGS_HTML if self.path == '/settings' else HTML, 'rb').read()
             self.send_response(200); self.send_header('Content-Type', 'text/html; charset=utf-8')
             self.send_header('Content-Length', str(len(body))); self.end_headers(); self.wfile.write(body)
         elif self.path.startswith('/cam.jpg'):
@@ -194,6 +322,8 @@ class H(BaseHTTPRequestHandler):
                 return self.send_error(404)
             self.send_response(200); self.send_header('Content-Type', 'image/jpeg'); self.send_header('Cache-Control', 'no-store')
             self.send_header('Content-Length', str(len(body))); self.end_headers(); self.wfile.write(body)
+        elif self.path == '/api/settings':
+            self.reply_json(200, settings_json())
         elif self.path == '/events':
             self.send_response(200); self.send_header('Content-Type', 'text/event-stream')
             self.send_header('Cache-Control', 'no-cache'); self.end_headers()
@@ -206,7 +336,21 @@ class H(BaseHTTPRequestHandler):
         else:
             self.send_error(404)
 
+    def reply_json(self, code, obj):
+        body = json.dumps(obj).encode()
+        self.send_response(code); self.send_header('Content-Type', 'application/json'); self.send_header('Cache-Control', 'no-store')
+        self.send_header('Content-Length', str(len(body))); self.end_headers(); self.wfile.write(body)
+
     def do_POST(self):
+        if self.path == '/api/settings':
+            try:
+                body = json.loads(self.rfile.read(int(self.headers.get('Content-Length', 0))))
+                self.reply_json(200, dict(ok=True, message=save_settings(body)))
+            except ValueError as e:
+                self.reply_json(400, dict(ok=False, message=str(e)))
+            except (OSError, subprocess.SubprocessError) as e:
+                self.reply_json(500, dict(ok=False, message='could not save: %s' % e))
+            return
         if self.path == '/tune':                         # live settings for searchlights.py (it saves them)
             try:
                 t = json.loads(self.rfile.read(int(self.headers.get('Content-Length', 0))))

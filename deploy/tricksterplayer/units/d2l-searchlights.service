@@ -5,6 +5,9 @@ After=network.target
 
 [Service]
 WorkingDirectory=/root/dance2light/calib
-ExecStart=/root/dance2light/venv/bin/python searchlights.py --config /var/lib/ci-sensing/demo/searchlights.json --osc 224.0.0.1:8888,192.168.207.31:8888,127.0.0.1:8888
+Environment=D2L_CONTROLLER=192.168.207.31 D2L_PORT=8888 D2L_MCAST=224.0.0.1
+# per box (install.sh CONTROLLER= PORT=): this trailer's light controller, OSC port, multicast group
+EnvironmentFile=-/var/lib/ci-sensing/demo/searchlights.env
+ExecStart=/root/dance2light/venv/bin/python searchlights.py --config /var/lib/ci-sensing/demo/searchlights.json --osc ${D2L_MCAST}:${D2L_PORT},${D2L_CONTROLLER}:${D2L_PORT},127.0.0.1:8888
 Restart=always
 RestartSec=2

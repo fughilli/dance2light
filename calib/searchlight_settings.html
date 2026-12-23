@@ -1,0 +1,215 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Searchlight settings</title>
+<style>
+  :root { --bg: #04060c; --panel: #0b101c; --line: #1c2436; --text: #cdd5e3; --muted: #7c879c; --warn: #ffb454; --ok: #6fdc8c; --bad: #ff7a7a; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; background: var(--bg); color: var(--text); font: 14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  main { max-width: 720px; margin: 0 auto; padding: 16px 16px 150px; }
+  header { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; flex-wrap: wrap; }
+  h1 { font-size: 18px; margin: 0; font-weight: 600; }
+  a { color: #8fb4ff; }
+  h2 { font-size: 12px; text-transform: uppercase; letter-spacing: .08em; color: var(--muted); margin: 26px 0 4px; font-weight: 600; }
+  .note { color: var(--muted); font-size: 12.5px; margin: 2px 0 10px; }
+  section { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; margin-top: 8px; }
+  .slider { display: grid; grid-template-columns: minmax(110px, 160px) 1fr 56px; gap: 10px; align-items: center; margin: 10px 0; }
+  .slider span:last-child { text-align: right; font-variant-numeric: tabular-nums; color: var(--muted); }
+  input[type=range] { width: 100%; accent-color: #7aa7ff; height: 28px; }
+  label.chk { display: flex; align-items: center; gap: 10px; margin: 12px 0; }
+  input[type=checkbox] { width: 20px; height: 20px; accent-color: #7aa7ff; }
+  .fields { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 10px 12px; }
+  .f { display: flex; flex-direction: column; gap: 3px; }
+  .f span { color: var(--muted); font-size: 12px; }
+  input[type=text], input[type=number], select { background: #070b14; color: var(--text); border: 1px solid var(--line); border-radius: 6px;
+    padding: 8px 9px; font: inherit; width: 100%; min-height: 38px; }
+  input:invalid { border-color: var(--bad); }
+  .card { border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; margin: 10px 0; }
+  .card .hd { display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; gap: 8px; }
+  .card .hd input { max-width: 120px; font-weight: 600; }
+  button { background: #141b2b; color: var(--text); border: 1px solid var(--line); border-radius: 6px; padding: 8px 14px; font: inherit; cursor: pointer; min-height: 38px; }
+  button.primary { background: #23407a; border-color: #2f5aa8; }
+  button.danger { color: var(--bad); }
+  button:disabled { opacity: .5; cursor: default; }
+  .bar { position: fixed; left: 0; right: 0; bottom: 0; background: rgba(11,16,28,.97); border-top: 1px solid var(--line); padding: 10px 16px; }
+  .bar div { max-width: 720px; margin: 0 auto; display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+  #msg { flex: 1; min-width: 160px; font-size: 13px; }
+  .ok { color: var(--ok); } .err { color: var(--bad); } .warn { color: var(--warn); }
+  @media (max-width: 480px) { .slider { grid-template-columns: 1fr 56px; } .slider input { grid-column: 1 / -1; grid-row: 2; } }
+</style>
+</head>
+<body>
+<main>
+  <header><h1>Searchlight settings <span class="note" id="host"></span></h1><a href="/">← Status</a></header>
+
+  <h2>Live tuning</h2>
+  <div class="note">Applies immediately and is saved on the box.</div>
+  <section>
+    <div id="tuneOff" class="warn" style="display:none">searchlights.py isn't running, so live tuning is unavailable.</div>
+    <div class="slider"><span>Elevation offset</span><input type="range" id="elOff" min="-15" max="45" step="1" value="0"><span id="elOffV">–</span></div>
+    <div class="note">Added to every arm's elevation, so people can point lower and the beams still go up.</div>
+    <div id="azOffs"></div>
+    <div class="note">Yaw offset turns that light's beam (+ = counter-clockwise from above); its range moves with it.</div>
+    <label class="chk"><input type="checkbox" id="flipAz"> Flip yaw (reverse every light's azimuth direction)</label>
+    <label class="chk"><input type="checkbox" id="swapLights"> Swap lights (each light takes the other arm)</label>
+  </section>
+
+  <h2>Network &amp; lights</h2>
+  <div class="note">Saved with the button below; searchlights.py restarts to apply them (the lights pause for a moment).</div>
+  <section>
+    <div class="fields">
+      <label class="f"><span>Controller IP</span><input type="text" id="controller" inputmode="decimal" required pattern="\d{1,3}(\.\d{1,3}){3}"></label>
+      <label class="f"><span>OSC port</span><input type="number" id="port" min="1" max="65535" required></label>
+      <label class="f"><span>Multicast group</span><input type="text" id="mcast" inputmode="decimal" required pattern="\d{1,3}(\.\d{1,3}){3}"></label>
+      <label class="f"><span>OSC addresses</span><select id="endpoints">
+        <option value="direct">direct (…_direct180, …_direct)</option>
+        <option value="raw">raw (raw_azimuth, raw_elevation)</option></select></label>
+    </div>
+    <div class="note" id="epNote"></div>
+  </section>
+
+  <div id="lights"></div>
+  <button id="addLight">+ Add light</button>
+  <div class="note">Blank fields use searchlights.py's defaults (shown greyed). Heading: the azimuth the light faces at the centre value. Span: degrees swept by 0→1 (negative if it turns the other way). El zero: the raw value at the horizon.</div>
+</main>
+
+<div class="bar"><div>
+  <span id="msg"></span>
+  <button id="revert">Revert</button>
+  <button id="save" class="primary">Save &amp; restart searchlights</button>
+</div></div>
+
+<script>
+const $ = id => document.getElementById(id);
+const post = (url, obj) => fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(obj) });
+const sgn = v => (v >= 0 ? '+' : '') + Math.round(v) + '°';
+const FIELDS = [['heading', 'Heading (°)'], ['az_center', 'Az centre (0..1)'], ['az_span', 'Az span (°)'], ['el_zero', 'El zero (0..1)'], ['el_span', 'El span (°)']];
+const DEFAULTS = { raw: { heading: 0, az_center: 0.5, az_span: 360, el_zero: 0, el_span: 90 }, direct: { heading: 0, az_center: 0.5, az_span: -180, el_zero: 0, el_span: 180 } };
+const EP_NOTE = {
+  direct: 'Azimuth 0 = 90° counter-clockwise, 0.5 = heading, 1 = 90° clockwise. Elevation 0 = horizontal, 0.5 = vertical. Not rescaled by TouchOSC\'s limits.',
+  raw: 'Azimuth 0..1 = −180..+180°. Elevation is scaled into TouchOSC\'s elevation limits.' };
+let S = null, dirty = false;
+
+function setMsg(t, cls) { $('msg').textContent = t; $('msg').className = cls || ''; }
+function markDirty() { dirty = true; setMsg('Unsaved changes', 'warn'); }
+
+// ---- network & lights form
+function lightCard(name, L) {
+  const d = document.createElement('div'); d.className = 'card';
+  d.innerHTML = `<div class="hd"><input type="text" class="nm" value="${name}" aria-label="light name">
+      <button class="danger rm">Remove</button></div>
+    <div class="fields">
+      <label class="f"><span>Arm</span><select class="arm"><option value="">alternate (default)</option>
+        <option value="left">left</option><option value="right">right</option><option value="both">both (averaged)</option></select></label>
+      ${FIELDS.map(([k, t]) => `<label class="f"><span>${t}</span><input type="number" step="any" data-k="${k}"></label>`).join('')}
+    </div>`;
+  d.querySelector('.arm').value = L.arm || '';
+  for (const [k] of FIELDS) { const i = d.querySelector(`[data-k=${k}]`); if (L[k] !== undefined) i.value = L[k]; }
+  d.querySelector('.rm').onclick = () => { d.remove(); markDirty(); };
+  d.addEventListener('input', markDirty);
+  return d;
+}
+function placeholders() {
+  const D = DEFAULTS[$('endpoints').value];
+  for (const i of document.querySelectorAll('#lights [data-k]')) i.placeholder = D[i.dataset.k];
+  $('epNote').textContent = EP_NOTE[$('endpoints').value];
+}
+function fillForm() {
+  $('host').textContent = S.hostname ? '· ' + S.hostname : '';
+  $('controller').value = S.network.controller; $('port').value = S.network.port; $('mcast').value = S.network.mcast;
+  $('endpoints').value = S.endpoints;
+  $('lights').innerHTML = '';
+  for (const n of Object.keys(S.lights).sort()) $('lights').appendChild(lightCard(n, S.lights[n]));
+  placeholders(); dirty = false; setMsg(S.editable ? '' : 'Read-only: the page can\'t write the config here', S.editable ? '' : 'err');
+  $('save').disabled = !S.editable;
+}
+function collect() {
+  const lights = {};
+  for (const c of document.querySelectorAll('#lights .card')) {
+    const n = c.querySelector('.nm').value.trim();
+    if (!n) throw new Error('every light needs a name');
+    if (lights[n]) throw new Error('light "' + n + '" appears twice');
+    const L = { arm: c.querySelector('.arm').value || null };
+    for (const [k] of FIELDS) { const v = c.querySelector(`[data-k=${k}]`).value.trim(); L[k] = v === '' ? null : +v; }
+    lights[n] = L;
+  }
+  return { network: { controller: $('controller').value.trim(), port: +$('port').value, mcast: $('mcast').value.trim() },
+           endpoints: $('endpoints').value, lights };
+}
+$('endpoints').addEventListener('change', () => { placeholders(); markDirty(); });
+for (const id of ['controller', 'port', 'mcast']) $(id).addEventListener('input', markDirty);
+$('addLight').onclick = () => {
+  const names = [...document.querySelectorAll('#lights .nm')].map(i => i.value);
+  let n = 1; while (names.includes(String(n))) n++;
+  $('lights').appendChild(lightCard(String(n), {})); placeholders(); markDirty();
+};
+$('revert').onclick = () => load(true);
+$('save').onclick = async () => {
+  let body;
+  try { body = collect(); } catch (e) { return setMsg(e.message, 'err'); }
+  const changes = [];
+  if (body.network.controller !== S.network.controller || body.network.port !== S.network.port) changes.push(`send to ${body.network.controller}:${body.network.port}`);
+  if (body.endpoints !== S.endpoints) changes.push(`use the ${body.endpoints} OSC addresses`);
+  if (Object.keys(body.lights).sort().join() !== Object.keys(S.lights).sort().join()) changes.push(`drive lights ${Object.keys(body.lights).sort().join(', ')}`);
+  if (changes.length && !confirm('This will ' + changes.join(', ') + '. Save and restart searchlights?')) return;
+  $('save').disabled = true; setMsg('Saving…');
+  try {
+    const r = await post('/api/settings', body), j = await r.json();
+    if (!j.ok) { setMsg(j.message, 'err'); return; }
+    setMsg(j.message, j.message.includes('failed') ? 'err' : 'ok'); dirty = false; await load(false);
+    setMsg(j.message, j.message.includes('failed') ? 'err' : 'ok');
+  } catch (e) { setMsg('Save failed: ' + e, 'err'); }
+  finally { $('save').disabled = !(S && S.editable); }
+};
+window.addEventListener('beforeunload', e => { if (dirty) { e.preventDefault(); e.returnValue = ''; } });
+
+// ---- live tuning (same /tune messages as before; searchlights.py is the source of truth)
+const lastSent = {};
+function sendTune(key, obj, throttle) {
+  const now = performance.now();
+  if (throttle && now - (lastSent[key] || 0) < 80) return;
+  lastSent[key] = now; post('/tune', obj).catch(() => {});
+}
+$('elOff').addEventListener('input', () => { $('elOffV').textContent = sgn(+$('elOff').value); sendTune('el', { el_offset: +$('elOff').value }, true); });
+$('elOff').addEventListener('change', () => sendTune('el', { el_offset: +$('elOff').value }));
+$('flipAz').addEventListener('change', () => sendTune('flip', { flip_az: $('flipAz').checked }));
+$('swapLights').addEventListener('change', () => sendTune('swap', { swap: $('swapLights').checked }));
+function azSlider(n) {
+  let el = document.getElementById('azOff' + n);
+  if (el) return el;
+  const row = document.createElement('div'); row.className = 'slider';
+  row.innerHTML = `<span>Light ${n} yaw offset</span><input type="range" id="azOff${n}" min="-180" max="180" step="1" value="0"><span id="azOffV${n}"></span>`;
+  $('azOffs').appendChild(row); el = $('azOff' + n);
+  el.addEventListener('input', () => { $('azOffV' + n).textContent = sgn(+el.value); sendTune('az' + n, { az_offset: { [n]: +el.value } }, true); });
+  el.addEventListener('change', () => sendTune('az' + n, { az_offset: { [n]: +el.value } }));
+  return el;
+}
+function syncTune() {
+  const T = S && S.tune, on = !!T;
+  $('tuneOff').style.display = on ? 'none' : '';
+  for (const i of document.querySelectorAll('#elOff, #flipAz, #swapLights, #azOffs input')) i.disabled = !on;
+  if (!on) return;
+  const act = document.activeElement;
+  if (act !== $('elOff')) { $('elOff').value = T.el_offset; $('elOffV').textContent = sgn(T.el_offset); }
+  if (act !== $('flipAz')) $('flipAz').checked = !!T.flip_az;
+  if (act !== $('swapLights')) $('swapLights').checked = !!T.swap;
+  for (const n of Object.keys(S.lights).sort()) {
+    const el = azSlider(n), v = (T.az_offset || {})[n] || 0;
+    if (act !== el) { el.value = v; $('azOffV' + n).textContent = sgn(v); }
+  }
+}
+
+async function load(form) {
+  try {
+    S = await (await fetch('/api/settings', { cache: 'no-store' })).json();
+    if (form) fillForm();
+    syncTune();
+  } catch (e) { setMsg('Can\'t reach the box: ' + e, 'err'); }
+}
+load(true);
+setInterval(() => load(false), 1000);   // live values only; never overwrites the form being edited
+</script>
+</body>
+</html>

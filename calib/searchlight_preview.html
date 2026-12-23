@@ -51,6 +51,22 @@
   .bar i { display: block; height: 100%; background: #7aa7ff; width: 0; }
   .bar i.sat { background: var(--warn); }
   .note { color: var(--muted); font-size: 12px; margin-top: 6px; }
+  .sum { grid-template-columns: 84px 1fr; }
+  h2 a.edit { float: right; text-transform: none; letter-spacing: 0; font-weight: 500; font-size: 12px; color: #8fb4ff; }
+  /* phones: stack 3D view, camera, then the panel; the page scrolls */
+  @media (max-width: 760px) {
+    html, body { height: auto; }
+    body { display: block; }
+    #view { display: flex; flex-direction: column; }
+    canvas { height: 56vh; }
+    #dbg { position: static; width: auto; margin: 8px; }
+    #hint { display: none; }
+    #banner { max-width: 92%; }
+    aside { width: auto; border-left: 0; border-top: 1px solid var(--line); padding: 12px 14px 40px; }
+    .slider { grid-template-columns: 110px 1fr 56px; }
+    input[type=checkbox] { width: 18px; height: 18px; }
+    button.plain, .seg button { min-height: 36px; }
+  }
 </style>
 </head>
 <body>
@@ -73,15 +89,11 @@
     <div><span class="dot" id="dLive"></span><span id="sLive"></span></div>
   </div>
 
-  <h2>Tuning</h2>
-  <div class="slider"><span>Elevation offset</span><input type="range" id="elOff" min="-15" max="45" step="1" value="0"><span id="elOffV">–</span></div>
-  <div id="azOffs"></div>
-  <label><input type="checkbox" id="flipAz"> Flip yaw (reverse every light's azimuth direction)</label>
-  <label><input type="checkbox" id="swapLights"> Swap lights (each light takes the other arm)</label>
-  <div class="note">Added to every arm's elevation before it reaches the lights, so you can point lower (less tiring) and the beams still go up. Saved on the box by searchlights.py.</div>
+  <h2>Settings <a href="/settings" class="edit">Edit settings →</a></h2>
+  <div class="grid sum" id="setSum"><span class="sub">loading…</span></div>
 
   <h2>Virtual person</h2>
-  <label><input type="checkbox" id="virt" checked> Send the virtual person's arms to searchlights.py</label>
+  <label><input type="checkbox" id="virt"> Send the virtual person's arms to searchlights.py (drives the real lights)</label>
   <div style="display:flex; gap:10px; align-items:center; margin:8px 0">
     <span class="sub">Drag moves</span>
     <div class="seg" id="arms">
@@ -143,64 +155,30 @@ for (const b of $('arms').querySelectorAll('button')) b.onclick = () => {
   P.arms = b.dataset.v;
 };
 
-// ---- tuning: the elevation offset lives in searchlights.py (it saves it); the slider shows its value
-let elOffInit = false, elOffT = 0;
-$('elOff').addEventListener('input', () => {
-  $('elOffV').textContent = (+$('elOff').value >= 0 ? '+' : '') + $('elOff').value + '°';
-  const now = performance.now();
-  if (now - elOffT < 80) return; elOffT = now;
-  fetch('/tune', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ el_offset: +$('elOff').value }) }).catch(() => {});
-});
-$('elOff').addEventListener('change', () =>
-  fetch('/tune', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ el_offset: +$('elOff').value }) }).catch(() => {}));
-function syncElOff() {
-  const S = srv && srv.debug && srv.debug.sl;
-  if (!S || S.el_offset === undefined) { if (!elOffInit) $('elOffV').textContent = 'searchlights.py not running'; return; }
-  if (!elOffInit || document.activeElement !== $('elOff')) {
-    $('elOff').value = S.el_offset; $('elOffV').textContent = (S.el_offset >= 0 ? '+' : '') + S.el_offset.toFixed(0) + '°';
-    elOffInit = true;
-  }
-}
-setInterval(syncElOff, 500);
-// per-light yaw offset (searchlights.py turns each light's heading by it and saves it)
-const azOffT = {};
-function sendAzOff(n, v) { fetch('/tune', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ az_offset: { [n]: v } }) }).catch(() => {}); }
-function syncAzOffs() {
-  const S = srv && srv.debug && srv.debug.sl, box = $('azOffs');
-  if (!S || !S.az_offset || !srv.lights) return;
-  for (const n of Object.keys(srv.lights).sort()) {
-    let el = document.getElementById('azOff' + n);
-    if (!el) {
-      const row = document.createElement('div'); row.className = 'slider';
-      row.innerHTML = `<span>Light ${n} yaw offset</span><input type="range" id="azOff${n}" min="-180" max="180" step="1" value="0"><span id="azOffV${n}"></span>`;
-      box.appendChild(row); el = document.getElementById('azOff' + n);
-      el.addEventListener('input', () => {
-        $('azOffV' + n).textContent = (+el.value >= 0 ? '+' : '') + el.value + '°';
-        const now = performance.now(); if (now - (azOffT[n] || 0) < 80) return; azOffT[n] = now; sendAzOff(n, +el.value);
-      });
-      el.addEventListener('change', () => sendAzOff(n, +el.value));
-    }
-    if (document.activeElement !== el) {
-      const v = S.az_offset[n] || 0; el.value = v; $('azOffV' + n).textContent = (v >= 0 ? '+' : '') + v.toFixed(0) + '°';
-    }
-  }
-}
-setInterval(syncAzOffs, 500);
+// ---- settings: edited on /settings; shown here read-only so nothing gets bumped while watching
 // yaw flip: searchlights.py reverses raw_azimuth; the simulated motors decode with the same sign
 const flipAz = () => !!(srv && srv.debug && srv.debug.sl && srv.debug.sl.flip_az);
 const azSpan = c => flipAz() ? -c.az_span : c.az_span;
-$('flipAz').addEventListener('change', () =>
-  fetch('/tune', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ flip_az: $('flipAz').checked }) }).catch(() => {}));
-setInterval(() => {
-  const S = srv && srv.debug && srv.debug.sl;
-  if (S && S.flip_az !== undefined && document.activeElement !== $('flipAz')) $('flipAz').checked = !!S.flip_az;
-}, 500);
-$('swapLights').addEventListener('change', () =>
-  fetch('/tune', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ swap: $('swapLights').checked }) }).catch(() => {}));
-setInterval(() => {   // show searchlights.py's saved value (it is the source of truth)
-  const S = srv && srv.debug && srv.debug.sl;
-  if (S && S.swap !== undefined && document.activeElement !== $('swapLights')) $('swapLights').checked = !!S.swap;
-}, 500);
+const sgnDeg = v => (v >= 0 ? '+' : '') + Math.round(v) + '°';
+async function settingsSummary() {
+  let S;
+  try { S = await (await fetch('/api/settings', { cache: 'no-store' })).json(); } catch (e) { return; }
+  const T = S.tune, names = Object.keys(S.lights).sort();
+  const rows = [
+    ['Controller', `${S.network.controller}:${S.network.port}`],
+    ['Multicast', `${S.network.mcast}:${S.network.port}`],
+    ['OSC', S.endpoints === 'direct' ? 'direct (…_direct180 / …_direct)' : 'raw (raw_azimuth / raw_elevation)'],
+    ['Lights', names.map(n => `${n}${S.lights[n].arm ? ' (' + S.lights[n].arm + ')' : ''}`).join(', ') || '–'],
+  ];
+  if (T) {
+    rows.push(['Elevation', sgnDeg(T.el_offset)]);
+    const az = names.map(n => (T.az_offset || {})[n] ? `${n} ${sgnDeg(T.az_offset[n])}` : null).filter(Boolean);
+    rows.push(['Yaw offset', az.join(', ') || 'none']);
+    rows.push(['Flip yaw', T.flip_az ? 'on' : 'off'], ['Swap lights', T.swap ? 'on' : 'off']);
+  } else rows.push(['Tuning', 'searchlights.py not running']);
+  $('setSum').innerHTML = rows.map(([k, v]) => `<span class="k">${k}</span><span>${v}</span>`).join('');
+}
+settingsSummary(); setInterval(settingsSummary, 3000);
 
 // ---- server state
 let srv = null, lastMsg = 0;

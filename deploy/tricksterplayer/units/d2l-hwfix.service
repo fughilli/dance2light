@@ -1,0 +1,14 @@
+[Unit]
+Description=Firmware path, Wi-Fi reload, amdgpu (despite nomodeset) and hostname for the sbc-deploy-installed box
+DefaultDependencies=no
+After=systemd-modules-load.service local-fs.target systemd-udevd.service
+Before=NetworkManager.service avahi-daemon.service tailscaled.service d2l-kinect.service network-pre.target
+Wants=network-pre.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/run/current-system/sw/bin/bash /root/dance2light/deploy/tricksterplayer/hwfix.sh
+
+[Install]
+WantedBy=sysinit.target
