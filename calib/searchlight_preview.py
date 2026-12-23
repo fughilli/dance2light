@@ -17,7 +17,8 @@ preview, alongside anyone the Kinect sees.
 
 Stdlib only; the page draws with a plain canvas (no CDN), so it works offline.
 """
-import argparse, ipaddress, json, math, os, shutil, socket, struct, subprocess, threading, time
+import argparse, base64, hashlib, hmac, html, ipaddress, json, math, os, secrets, shutil, socket, struct, subprocess, sys, threading, time
+from urllib.parse import parse_qs, urlsplit, quote
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -36,7 +37,83 @@ ap.add_argument('--env', default='/var/lib/ci-sensing/demo/searchlights.env',
                 help="searchlights.py's network settings (D2L_CONTROLLER, D2L_PORT, D2L_MCAST), edited on /settings")
 ap.add_argument('--restart', default='systemctl restart d2l-searchlights.service',
                 help='command run after /settings saves, so searchlights.py picks the change up ("" for none)')
+ap.add_argument('--auth', default='/var/lib/ci-sensing/demo/auth.json',
+                help='login for /settings and anything that changes the lights (salted hash; no file = no login)')
+ap.add_argument('--set-login', metavar='USER', help='write --auth for USER, reading the password from stdin, and exit')
 a = ap.parse_args()
+
+
+# ---- login: PBKDF2 hash + an HMAC-signed session cookie (survives restarts; no server-side sessions)
+def set_login(user):
+    pw = sys.stdin.readline().rstrip('\n')
+    if not user or not pw:
+        sys.exit('--set-login: need a user and a password on stdin')
+    salt = secrets.token_bytes(16); it = 200000
+    rec = dict(user=user, salt=salt.hex(), iterations=it, secret=secrets.token_hex(32),
+               hash=hashlib.pbkdf2_hmac('sha256', pw.encode(), salt, it).hex())
+    os.makedirs(os.path.dirname(os.path.abspath(a.auth)), exist_ok=True)
+    fd = os.open(a.auth + '.tmp', os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, 'w') as f:
+        json.dump(rec, f)
+    os.replace(a.auth + '.tmp', a.auth)
+    print('login set for %s in %s' % (user, a.auth))
+    sys.exit(0)
+
+
+if a.set_login:
+    set_login(a.set_login)
+SESSION_S = 30 * 86400
+
+
+def auth_rec():
+    try:
+        return json.load(open(a.auth))
+    except (OSError, ValueError):
+        return None
+
+
+def check_password(user, pw):
+    r = auth_rec()
+    if not r:
+        return True
+    h = hashlib.pbkdf2_hmac('sha256', pw.encode(), bytes.fromhex(r['salt']), int(r['iterations'])).hex()
+    return hmac.compare_digest(user, r['user']) & hmac.compare_digest(h, r['hash'])
+
+
+def make_cookie():
+    r = auth_rec(); exp = str(int(time.time()) + SESSION_S)
+    sig = hmac.new(bytes.fromhex(r['secret']), exp.encode(), 'sha256').hexdigest()
+    return 'd2l_session=%s.%s; Path=/; Max-Age=%d; HttpOnly; SameSite=Lax' % (exp, sig, SESSION_S)
+
+
+def logged_in(headers):
+    r = auth_rec()
+    if not r:
+        return True                                   # no login configured
+    for part in (headers.get('Cookie') or '').split(';'):
+        k, _, v = part.strip().partition('=')
+        if k == 'd2l_session' and '.' in v:
+            exp, sig = v.split('.', 1)
+            good = hmac.new(bytes.fromhex(r['secret']), exp.encode(), 'sha256').hexdigest()
+            if hmac.compare_digest(sig, good) and exp.isdigit() and int(exp) > time.time():
+                return True
+    return False
+
+
+LOGIN_PAGE = '''<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Searchlights: log in</title><style>
+body{margin:0;background:#04060c;color:#cdd5e3;font:15px/1.45 system-ui,-apple-system,"Segoe UI",sans-serif;display:flex;min-height:100vh;align-items:center;justify-content:center}
+form{background:#0b101c;border:1px solid #1c2436;border-radius:12px;padding:22px;width:min(340px,92vw)}
+h1{font-size:18px;margin:0 0 4px}p{color:#7c879c;font-size:13px;margin:0 0 16px}
+label{display:block;color:#7c879c;font-size:12px;margin:10px 0 4px}
+input{width:100%%;box-sizing:border-box;background:#070b14;color:#cdd5e3;border:1px solid #1c2436;border-radius:6px;padding:10px;font:inherit}
+button{margin-top:16px;width:100%%;background:#23407a;color:#fff;border:1px solid #2f5aa8;border-radius:6px;padding:10px;font:inherit}
+.err{color:#ff7a7a;font-size:13px;margin-top:10px}a{color:#8fb4ff;font-size:13px}</style></head><body>
+<form method="post" action="/login"><h1>Searchlights %(host)s</h1><p>Log in to change settings.</p>
+<input type="hidden" name="next" value="%(next)s">
+<label for="u">Username</label><input id="u" name="user" autocomplete="username" autocapitalize="none" required autofocus>
+<label for="p">Password</label><input id="p" name="password" type="password" autocomplete="current-password" required>
+<button>Log in</button>%(err)s<p style="margin:14px 0 0"><a href="/">View status without logging in</a></p></form></body></html>'''
 
 HTML = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'searchlight_preview.html')
 SETTINGS_HTML = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'searchlight_settings.html')
@@ -311,6 +388,19 @@ class H(BaseHTTPRequestHandler):
         pass
 
     def do_GET(self):
+        path = urlsplit(self.path).path
+        if path == '/login':
+            nxt = (parse_qs(urlsplit(self.path).query).get('next') or ['/settings'])[0]
+            return self.login_page(nxt if nxt.startswith('/') else '/settings')
+        if path == '/logout':
+            self.send_response(303); self.send_header('Location', '/')
+            self.send_header('Set-Cookie', 'd2l_session=; Path=/; Max-Age=0'); self.send_header('Content-Length', '0'); self.end_headers()
+            return
+        if path == '/api/whoami':
+            return self.reply_json(200, dict(login_required=auth_rec() is not None, logged_in=logged_in(self.headers)))
+        if path == '/settings' and not logged_in(self.headers):
+            self.send_response(303); self.send_header('Location', '/login?next=/settings'); self.send_header('Content-Length', '0'); self.end_headers()
+            return
         if self.path in ('/', '/index.html', '/settings'):
             body = open(SETTINGS_HTML if self.path == '/settings' else HTML, 'rb').read()
             self.send_response(200); self.send_header('Content-Type', 'text/html; charset=utf-8')
@@ -333,6 +423,11 @@ class H(BaseHTTPRequestHandler):
                     time.sleep(1 / 30)
             except (BrokenPipeError, ConnectionResetError):
                 pass
+        elif self.client_address[0].startswith('192.168.4.'):
+            # a phone on the setup access point (wifi_fallback.sh) checking for internet: send it to
+            # the settings page, which makes it show the captive-portal sign-in
+            self.send_response(302); self.send_header('Location', 'http://192.168.4.1/settings')
+            self.send_header('Cache-Control', 'no-store'); self.send_header('Content-Length', '0'); self.end_headers()
         else:
             self.send_error(404)
 
@@ -341,7 +436,26 @@ class H(BaseHTTPRequestHandler):
         self.send_response(code); self.send_header('Content-Type', 'application/json'); self.send_header('Cache-Control', 'no-store')
         self.send_header('Content-Length', str(len(body))); self.end_headers(); self.wfile.write(body)
 
+    def login_page(self, nxt, err=''):
+        body = (LOGIN_PAGE % dict(host=html.escape(socket.gethostname()), next=html.escape(nxt, quote=True),
+                                  err='<div class="err">%s</div>' % html.escape(err) if err else '')).encode()
+        self.send_response(401 if err else 200); self.send_header('Content-Type', 'text/html; charset=utf-8')
+        self.send_header('Cache-Control', 'no-store'); self.send_header('Content-Length', str(len(body))); self.end_headers(); self.wfile.write(body)
+
     def do_POST(self):
+        if self.path == '/login':
+            f = parse_qs(self.rfile.read(min(int(self.headers.get('Content-Length', 0)), 4096)).decode('utf-8', 'replace'))
+            nxt = (f.get('next') or ['/settings'])[0]
+            nxt = nxt if nxt.startswith('/') and not nxt.startswith('//') else '/settings'
+            if auth_rec() and check_password((f.get('user') or [''])[0].strip(), (f.get('password') or [''])[0]):
+                self.send_response(303); self.send_header('Location', nxt); self.send_header('Set-Cookie', make_cookie())
+                self.send_header('Content-Length', '0'); self.end_headers()
+            else:
+                time.sleep(1.0)                               # slow down guessing
+                self.login_page(nxt, 'Wrong username or password.')
+            return
+        if self.path in ('/api/settings', '/tune', '/virtual') and not logged_in(self.headers):
+            return self.reply_json(401, dict(ok=False, message='log in first', login='/login?next=/settings'))
         if self.path == '/api/settings':
             try:
                 body = json.loads(self.rfile.read(int(self.headers.get('Content-Length', 0))))

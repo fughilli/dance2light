@@ -155,6 +155,17 @@ for (const b of $('arms').querySelectorAll('button')) b.onclick = () => {
   P.arms = b.dataset.v;
 };
 
+// ---- the virtual person drives the real lights, so it needs the settings login
+$('virt').addEventListener('change', async () => {
+  if (!$('virt').checked) return;
+  try {
+    const w = await (await fetch('/api/whoami', { cache: 'no-store' })).json();
+    if (w.login_required && !w.logged_in) {
+      $('virt').checked = false;
+      if (confirm('The virtual person steers the real lights, so it needs the settings login. Log in now?')) location.href = '/login?next=/';
+    }
+  } catch (e) {}
+});
 // ---- settings: edited on /settings; shown here read-only so nothing gets bumped while watching
 // yaw flip: searchlights.py reverses raw_azimuth; the simulated motors decode with the same sign
 const flipAz = () => !!(srv && srv.debug && srv.debug.sl && srv.debug.sl.flip_az);

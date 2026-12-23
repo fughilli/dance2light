@@ -42,7 +42,7 @@
 </head>
 <body>
 <main>
-  <header><h1>Searchlight settings <span class="note" id="host"></span></h1><a href="/">← Status</a></header>
+  <header><h1>Searchlight settings <span class="note" id="host"></span></h1><span><a href="/">← Status</a> · <a href="/logout">Log out</a></span></header>
 
   <h2>Live tuning</h2>
   <div class="note">Applies immediately and is saved on the box.</div>
@@ -83,7 +83,8 @@
 
 <script>
 const $ = id => document.getElementById(id);
-const post = (url, obj) => fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(obj) });
+const post = (url, obj) => fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(obj) })
+  .then(r => { if (r.status === 401) location.href = '/login?next=/settings'; return r; });
 const sgn = v => (v >= 0 ? '+' : '') + Math.round(v) + '°';
 const FIELDS = [['heading', 'Heading (°)'], ['az_center', 'Az centre (0..1)'], ['az_span', 'Az span (°)'], ['el_zero', 'El zero (0..1)'], ['el_span', 'El span (°)']];
 const DEFAULTS = { raw: { heading: 0, az_center: 0.5, az_span: 360, el_zero: 0, el_span: 90 }, direct: { heading: 0, az_center: 0.5, az_span: -180, el_zero: 0, el_span: 180 } };

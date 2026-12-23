@@ -1,0 +1,16 @@
+[Unit]
+Description=Setup access point (<hostname>-setup, captive settings page) when no known Wi-Fi is in range
+PartOf=d2l.target
+After=NetworkManager.service
+
+[Service]
+# the setup AP hands out addresses and answers DNS (captive portal): let DHCP and DNS in on Wi-Fi
+ExecStartPre=-/run/current-system/sw/bin/iptables -D nixos-fw -i wl+ -p udp -m multiport --dports 53,67 -j nixos-fw-accept
+ExecStartPre=-/run/current-system/sw/bin/iptables -I nixos-fw 1 -i wl+ -p udp -m multiport --dports 53,67 -j nixos-fw-accept
+ExecStartPre=-/run/current-system/sw/bin/iptables -D nixos-fw -i wl+ -p tcp --dport 53 -j nixos-fw-accept
+ExecStartPre=-/run/current-system/sw/bin/iptables -I nixos-fw 1 -i wl+ -p tcp --dport 53 -j nixos-fw-accept
+ExecStart=/run/current-system/sw/bin/bash /root/dance2light/deploy/tricksterplayer/wifi_fallback.sh
+ExecStopPost=-/run/current-system/sw/bin/iptables -D nixos-fw -i wl+ -p udp -m multiport --dports 53,67 -j nixos-fw-accept
+ExecStopPost=-/run/current-system/sw/bin/iptables -D nixos-fw -i wl+ -p tcp --dport 53 -j nixos-fw-accept
+Restart=always
+RestartSec=5

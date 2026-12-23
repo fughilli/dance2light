@@ -12,6 +12,8 @@
 # also needs the boot fixups in hwfix.sh:
 #   HWFIX=1 D2L_HOSTNAME=searchlights2 LIGHTS=3,4 CONTROLLER=192.168.207.32 bash install.sh
 # CONTROLLER is this trailer's light controller (unicast; multicast goes out too), default .31;
+# LAN_IP: this box's fixed address on the lights' network (wired; e.g. 192.168.207.141), or empty
+# for DHCP. AP=0 skips the WLED-style setup access point (wifi_fallback.sh).
 # PORT its OSC port (default 8888). Both live in /var/lib/ci-sensing/demo/searchlights.env.
 # The first is the left arm, the second the right. Only used when the light config doesn't exist yet;
 # to change an installed box, edit /var/lib/ci-sensing/demo/searchlights.json.
@@ -29,6 +31,8 @@ R=/root/dance2light
 LIGHTS=${LIGHTS:-1,2}
 CONTROLLER=${CONTROLLER:-192.168.207.31}
 PORT=${PORT:-8888}
+LAN_IP=${LAN_IP:-}
+AP=${AP:-1}
 HWFIX=${HWFIX:-0}
 cd "$R"
 
@@ -86,16 +90,42 @@ else
 fi
 for s in sbc-tdplayer.service td-camfeed.service; do ln -sf /dev/null $U/$s; done   # mask the trickster
 
-echo "== network: wired to the lights' Linksys (DHCP, no default route, multicast out this port); Wi-Fi keeps the internet"
-if nmcli -t -f NAME connection show | grep -qx d2l-lights; then
-  nmcli connection modify d2l-lights ipv4.method auto ipv4.never-default yes ipv4.routes 224.0.0.0/4 ipv6.method auto ipv6.never-default yes connection.autoconnect yes connection.autoconnect-priority 10
-else
+echo "== network: wired to the lights' Linksys (no default route; multicast out this port); Wi-Fi keeps the internet"
+if [ -n "$LAN_IP" ]; then IPV4=(ipv4.method manual ipv4.addresses "$LAN_IP/24"); else IPV4=(ipv4.method auto ipv4.addresses ""); fi
+if ! nmcli -t -f NAME connection show | grep -qx d2l-lights; then
   eth=$(nmcli -t -f DEVICE,TYPE device | awk -F: '$2=="ethernet"{print $1; exit}')
   if [ -z "$eth" ]; then
     echo "   no Ethernet port found: skipping the lights connection"
   else
-    nmcli connection add type ethernet ifname "$eth" con-name d2l-lights ipv4.method auto ipv4.never-default yes ipv4.routes 224.0.0.0/4 ipv6.method auto ipv6.never-default yes connection.autoconnect yes connection.autoconnect-priority 10
+    nmcli connection add type ethernet ifname "$eth" con-name d2l-lights >/dev/null
   fi
+fi
+if nmcli -t -f NAME connection show | grep -qx d2l-lights; then
+  nmcli connection modify d2l-lights "${IPV4[@]}" ipv4.never-default yes ipv4.routes 224.0.0.0/4 ipv6.method auto ipv6.never-default yes connection.autoconnect yes connection.autoconnect-priority 10
+  echo "   lights network: ${LAN_IP:-DHCP}"
+fi
+
+if [ "$AP" = 1 ]; then
+  echo "== setup access point (WLED-style fallback)"
+  name=$(cat /var/lib/ci-sensing/demo/hostname 2>/dev/null || hostname)
+  [ -s /var/lib/ci-sensing/demo/ap.psk ] || (umask 077; py/bin/python -c 'import secrets; print("".join(secrets.choice("abcdefghjkmnpqrstuvwxyz23456789") for _ in range(10)), end="")' > /var/lib/ci-sensing/demo/ap.psk)
+  chmod 600 /var/lib/ci-sensing/demo/ap.psk
+  wif=$(nmcli -t -f DEVICE,TYPE device | awk -F: '$2=="wifi"{print $1; exit}')
+  if [ -n "$wif" ]; then
+    nmcli -t -f NAME connection show | grep -qx d2l-ap || nmcli connection add type wifi ifname "$wif" con-name d2l-ap ssid "$name-setup" >/dev/null
+    nmcli connection modify d2l-ap 802-11-wireless.ssid "$name-setup" 802-11-wireless.mode ap 802-11-wireless.band bg 802-11-wireless.channel 6 \
+      wifi-sec.key-mgmt wpa-psk wifi-sec.proto rsn wifi-sec.pairwise ccmp wifi-sec.group ccmp wifi-sec.psk "$(cat /var/lib/ci-sensing/demo/ap.psk)" \
+      ipv4.method shared ipv4.addresses 192.168.4.1/24 ipv6.method disabled connection.autoconnect no
+    # captive portal: the AP's DNS answers every name with the box, so phones open the settings page
+    mkdir -p /etc/NetworkManager/dnsmasq-shared.d
+    echo 'address=/#/192.168.4.1' > /etc/NetworkManager/dnsmasq-shared.d/d2l-captive.conf
+    echo "   SSID $name-setup, password in /var/lib/ci-sensing/demo/ap.psk, page at http://192.168.4.1/"
+  else
+    echo "   no Wi-Fi device: no setup AP"
+  fi
+else
+  nmcli connection delete d2l-ap >/dev/null 2>&1 || true
+  rm -f /etc/systemd/system.control/d2l-wifi-fallback.service
 fi
 
 echo "== start"
